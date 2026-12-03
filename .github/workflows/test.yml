@@ -1,0 +1,27 @@
+name: test
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: wc3-launcher
+    steps:
+      # The crates it uses by path, side by side as in the developer's
+      # folder.
+      - uses: actions/checkout@v4
+        with: { path: wc3-launcher }
+      - uses: actions/checkout@v4
+        with: { repository: WarRaft/parser-rs, path: parser-rs }
+      - uses: actions/checkout@v4
+        with: { repository: WarRaft/bni-rs, path: bni-rs }
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev
+        if: runner.os == 'Linux'
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "wc3-launcher -> target" }
+      - run: cargo test
+      - run: cargo build --release

@@ -1,0 +1,47 @@
+# wc3-launcher
+
+Warcraft III 1.26a's launcher: the game's folder chosen and checked, the
+game started by [wc3-run](https://github.com/WarRaft/wc3-run). One window
+in each system's own interface: AppKit on macOS, Win32 on Windows, GTK 4
+on Linux. Later the lobby: the games hosted on the WarRaft site listed,
+joined and hosted (wc3-run's README, "Plan").
+
+## What it does
+
+- **The game's folder** (Choose…): the system's own folder dialog. What's
+  there is said at once: Warcraft III 1.26a (Game.dll's file version,
+  1.26.0.6401), another version (wc3-run runs 1.26a only), or not the
+  game (no Game.dll).
+- **Play**: wc3-run started on the folder's War3.exe, in a process of its
+  own (the launcher stays). Enter plays.
+- **wc3-run** is looked for: `WC3_RUN`, beside the launcher (they ship
+  together), on `PATH`, in the settings folder for wc3 (a developer links
+  their build there).
+- **Settings**: `launcher.bni` in the settings folder for wc3
+  (`~/Library/Application Support/wc3`, `%APPDATA%\wc3`,
+  `$XDG_CONFIG_HOME/wc3`, else `~/.config/wc3`):
+
+  ```
+  [game]
+  folder="C:\Games\Warcraft III"
+  ```
+
+  The value a BNI string as bni-rs writes it (`string::quote`).
+- **Words** in the system's language: Russian (also for Ukrainian and
+  Belarusian), else English.
+
+## Building
+
+`cargo build --release`, beside [bni-rs](https://github.com/WarRaft/bni-rs)
+and [parser-rs](https://github.com/WarRaft/parser-rs) (used by path).
+Linux needs GTK 4's headers (`libgtk-4-dev`). Windows: the manifest
+(today's common controls, the DPI per monitor) is put in the program by
+`embed-resource` (rc.exe with MSVC, windres with MinGW).
+
+## Tested
+
+- macOS: the window, the folder checked, Play's command starting the game.
+- Windows 11 (the VM): the window in the system's look, scaled to the
+  screen's DPI; Choose… opens the shell's folder dialog; Enter starts the
+  game.
+- Linux: built by CI only.

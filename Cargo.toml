@@ -1,0 +1,24 @@
+[package]
+name = "wc3-launcher"
+version = "0.0.0"
+edition = "2024"
+description = "Warcraft III 1.26a's launcher: the game's folder, wc3-run started; each system's own interface"
+license = "CC0-1.0"
+
+[dependencies]
+bni-rs = { path = "../bni-rs" }
+
+# Each system's own interface: AppKit, Win32, GTK.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_Globalization"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk4 = { version = "0.10", features = ["v4_10"] }
+
+[build-dependencies]
+embed-resource = "3.0.12"
