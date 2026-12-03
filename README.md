@@ -34,9 +34,9 @@ joined and hosted (wc3-run's README, "Plan").
   wc3-run's window, whose app id is `org.warraft.Game`).
 - **The icon**: the site's raft (`icon/launcher.svg`, WarRaft's
   `website-rs/public/icon.svg`): in the program's resources on Windows
-  (`icon/launcher.ico`, 16–256), the Dock's on macOS (`icon/launcher.png`,
-  set at start: no .app yet), in the user's icon theme on Linux (the
-  entries name its file).
+  (`icon/launcher.ico`, 16–256), the .app's on macOS (an .icns made by
+  `bundle.sh`), in the user's icon theme on Linux (the entries name its
+  file).
 - **Words** in the system's language: Russian (also for Ukrainian and
   Belarusian), else English.
 
@@ -48,9 +48,17 @@ Linux needs GTK 4.6 or later (Ubuntu 22.04's) and its headers (`libgtk-4-dev`). 
 (today's common controls, the DPI per monitor) is put in the program by
 `embed-resource` (rc.exe with MSVC, windres with MinGW).
 
+### macOS: the .app
+
+`./bundle.sh` makes `target/release/Warcraft III.app`: the launcher and
+wc3-run beside it (`$WC3_RUN`, else `../wc3-run/target/release/wc3-run`),
+the icon (`rsvg-convert`, `iconutil`), `Info.plist`
+(`org.warraft.Launcher`, the version of `Cargo.toml`); signed ad hoc.
+
 ## Tested
 
-- macOS: the window, the folder checked, Play's command starting the game.
+- macOS: the window, the folder checked, Play's command starting the game;
+  the .app opened by Finder's `open`, its icon.
 - Windows 11 (the VM): the window in the system's look, scaled to the
   screen's DPI; Choose… opens the shell's folder dialog; Enter starts the
   game.
