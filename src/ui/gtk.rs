@@ -23,6 +23,10 @@ impl Ui {
         let (said, ready) = status(game.as_deref());
         self.status.set_text(&said);
         self.play.set_sensitive(ready);
+        // Enter plays (not the path's caret).
+        if ready {
+            self.play.grab_focus();
+        }
     }
 }
 
