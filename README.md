@@ -55,11 +55,24 @@ wc3-run beside it (`$WC3_RUN`, else `../wc3-run/target/release/wc3-run`),
 the icon (`rsvg-convert`, `iconutil`), `Info.plist`
 (`org.warraft.Launcher`, the version of `Cargo.toml`); signed ad hoc.
 
+### Windows: the installer
+
+`./installer.sh` makes `target/wc3-launcher-setup.exe` (NSIS:
+`makensis` and the target `x86_64-pc-windows-gnu`, on any system) with the
+launcher and wc3-run.exe (`$WC3_RUN_EXE`, else ../wc3-run's build for that
+target). It installs for the user alone, no administrator:
+`%LOCALAPPDATA%\Programs\Warcraft III Launcher`, a Start menu shortcut (a
+desktop one if asked), the uninstaller in Settings → Apps (WarRaft's, the
+raft); in the system's language (English, Russian, Ukrainian, Belarusian).
+Uninstalling leaves the settings (`%APPDATA%\wc3`: other wc3 tools read
+them). `/S` installs and uninstalls silently.
+
 ## Tested
 
 - macOS: the window, the folder checked, Play's command starting the game;
   the .app opened by Finder's `open`, its icon.
 - Windows 11 (the VM): the window in the system's look, scaled to the
   screen's DPI; Choose… opens the shell's folder dialog; Enter starts the
-  game.
+  game. The installer: its pages, the launcher run from where it put it,
+  installing and uninstalling silently (files, shortcut, Settings' entry).
 - Linux (Ubuntu 22.04, GTK 4.6, in Parallels): the window in the desktop's look.
