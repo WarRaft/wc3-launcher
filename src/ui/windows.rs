@@ -135,12 +135,18 @@ pub fn run() {
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES });
         let instance = GetModuleHandleW(None).unwrap();
         let class = w!("WC3Launcher");
-        RegisterClassW(&WNDCLASSW {
+        // The icon (resource 1, launcher.rc) at the sizes the system asks.
+        let icon = |w: SYSTEM_METRICS_INDEX, h: SYSTEM_METRICS_INDEX| {
+            LoadImageW(Some(instance.into()), PCWSTR(1 as _), IMAGE_ICON, GetSystemMetrics(w), GetSystemMetrics(h), LR_DEFAULTCOLOR).map(|i| HICON(i.0)).unwrap_or_default()
+        };
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(proc),
             hInstance: instance.into(),
             lpszClassName: class,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap(),
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap(),
+            hIcon: icon(SM_CXICON, SM_CYICON),
+            hIconSm: icon(SM_CXSMICON, SM_CYSMICON),
             hbrBackground: GetSysColorBrush(COLOR_WINDOW),
             ..Default::default()
         });

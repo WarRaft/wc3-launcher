@@ -133,6 +133,11 @@ impl Launcher {
 
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        // The Dock's icon: the site's raft (no .app to carry it yet).
+        let png = objc2_foundation::NSData::with_bytes(include_bytes!("../../icon/launcher.png"));
+        if let Some(icon) = objc2_app_kit::NSImage::initWithData(<objc2_app_kit::NSImage as objc2::AnyThread>::alloc(), &png) {
+            unsafe { app.setApplicationIconImage(Some(&icon)) };
+        }
         app.setMainMenu(Some(&menu(mtm)));
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);

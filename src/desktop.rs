@@ -1,17 +1,19 @@
 //! Linux: the desktop entries, written by the launcher itself at start
 //! (no installer): the launcher in the desktop's applications, and the
-//! game's window (wc3-run's `org.warraft.Game`) named. In
-//! `$XDG_DATA_HOME/applications` (`~/.local/share/applications`); written
-//! when what's there differs (the launcher moved).
+//! game's window (wc3-run's `org.warraft.Game`) named, with the site's
+//! raft for their icon. In `$XDG_DATA_HOME` (`~/.local/share`):
+//! `applications/` and `icons/hicolor/scalable/apps/`; written when what's
+//! there differs (the launcher moved).
 
 use std::path::{Path, PathBuf};
 
 const LAUNCHER: &str = "org.warraft.Launcher";
 const GAME: &str = "org.warraft.Game";
 
-fn applications() -> Option<PathBuf> {
+/// `$XDG_DATA_HOME` (`~/.local/share`).
+fn data_home() -> Option<PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("applications"))
+    var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share")))
 }
 
 /// An `Exec` argument: quoted (`"`, `` ` ``, `$`, `\` escaped inside),
@@ -28,28 +30,40 @@ fn exec_arg(path: &Path) -> String {
     quoted.replace('\\', "\\\\")
 }
 
-/// The two entries' text for the launcher at `exe`.
-fn entries(exe: &Path) -> [(String, String); 2] {
+/// The two entries' text for the launcher at `exe`, with `icon`'s file.
+fn entries(exe: &Path, icon: &Path) -> [(String, String); 2] {
     let launcher = format!(
-        "[Desktop Entry]\nType=Application\nName=Warcraft III\nComment=Warcraft III 1.26a by wc3-run\nComment[ru]=Warcraft III 1.26a через wc3-run\nExec={}\nIcon=applications-games\nCategories=Game;StrategyGame;\nStartupWMClass={LAUNCHER}\n",
-        exec_arg(exe)
+        "[Desktop Entry]\nType=Application\nName=Warcraft III\nComment=Warcraft III 1.26a by wc3-run\nComment[ru]=Warcraft III 1.26a через wc3-run\nExec={}\nIcon={}\nCategories=Game;StrategyGame;\nStartupWMClass={LAUNCHER}\n",
+        exec_arg(exe),
+        icon.display()
     );
     // The game's window only: not in the applications.
-    let game = format!("[Desktop Entry]\nType=Application\nName=Warcraft III\nIcon=applications-games\nNoDisplay=true\nStartupWMClass={GAME}\n");
+    let game = format!("[Desktop Entry]\nType=Application\nName=Warcraft III\nIcon={}\nNoDisplay=true\nStartupWMClass={GAME}\n", icon.display());
     [(format!("{LAUNCHER}.desktop"), launcher), (format!("{GAME}.desktop"), game)]
 }
 
-/// Writes the entries where they differ; a failure is only said.
+/// The icon: the site's raft, in the user's icon theme.
+const ICON: &[u8] = include_bytes!("../icon/launcher.svg");
+
+/// `file` made `bytes` where it differs; a failure is only said.
+fn write(file: &Path, bytes: &[u8]) {
+    if std::fs::read(file).is_ok_and(|b| b == bytes) {
+        return;
+    }
+    if let Err(e) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|()| std::fs::write(file, bytes)) {
+        eprintln!("wc3-launcher: {} not written: {e}", file.display());
+    }
+}
+
+/// The entries and the icon, where they differ.
 pub fn install() {
-    let (Some(dir), Ok(exe)) = (applications(), std::env::current_exe()) else { return };
-    for (name, text) in entries(&exe) {
-        let file = dir.join(name);
-        if std::fs::read_to_string(&file).is_ok_and(|t| t == text) {
-            continue;
-        }
-        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, text)) {
-            eprintln!("wc3-launcher: {} not written: {e}", file.display());
-        }
+    let (Some(data), Ok(exe)) = (data_home(), std::env::current_exe()) else { return };
+    // Named by its path: a theme's folder made now isn't seen by a running
+    // GNOME Shell until the next login.
+    let icon = data.join(format!("icons/hicolor/scalable/apps/{LAUNCHER}.svg"));
+    write(&icon, ICON);
+    for (name, text) in entries(&exe, &icon) {
+        write(&data.join("applications").join(name), text.as_bytes());
     }
 }
 

@@ -30,8 +30,13 @@ joined and hosted (wc3-run's README, "Plan").
 - **Linux desktop entries**, written by the launcher at start (no
   installer), where they differ, in `~/.local/share/applications`:
   `org.warraft.Launcher.desktop` (Warcraft III in the applications, the
-  launcher where it is) and `org.warraft.Game.desktop` (hidden: names
+  launcher where it is), the icon (`icons/hicolor/scalable/apps`) and `org.warraft.Game.desktop` (hidden: names
   wc3-run's window, whose app id is `org.warraft.Game`).
+- **The icon**: the site's raft (`icon/launcher.svg`, WarRaft's
+  `website-rs/public/icon.svg`): in the program's resources on Windows
+  (`icon/launcher.ico`, 16–256), the Dock's on macOS (`icon/launcher.png`,
+  set at start: no .app yet), in the user's icon theme on Linux (the
+  entries name its file).
 - **Words** in the system's language: Russian (also for Ukrainian and
   Belarusian), else English.
 
