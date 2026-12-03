@@ -27,6 +27,11 @@ joined and hosted (wc3-run's README, "Plan").
   ```
 
   The value a BNI string as bni-rs writes it (`string::quote`).
+- **Linux desktop entries**, written by the launcher at start (no
+  installer), where they differ, in `~/.local/share/applications`:
+  `org.warraft.Launcher.desktop` (Warcraft III in the applications, the
+  launcher where it is) and `org.warraft.Game.desktop` (hidden: names
+  wc3-run's window, whose app id is `org.warraft.Game`).
 - **Words** in the system's language: Russian (also for Ukrainian and
   Belarusian), else English.
 

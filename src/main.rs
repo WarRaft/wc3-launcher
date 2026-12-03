@@ -5,6 +5,8 @@
 // Windows: a program with windows, no console.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod desktop;
 mod text;
 mod ui;
 
@@ -124,6 +126,8 @@ pub fn status(game: Option<&Path>) -> (String, bool) {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    desktop::install();
     ui::run();
 }
 
