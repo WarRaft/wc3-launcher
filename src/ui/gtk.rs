@@ -1,5 +1,5 @@
-//! GTK 4: a grid, the folder chosen by GTK's folder dialog (the desktop's
-//! own through its portal).
+//! GTK 4 (4.6, Ubuntu 22.04's): a grid, the folder chosen by a native
+//! folder chooser (the desktop's own through its portal).
 
 use crate::text::{Key, t};
 use crate::{Settings, check, play, status};
@@ -48,16 +48,24 @@ fn build(app: &gtk::Application) {
 
     let (u, w) = (ui.clone(), window.clone());
     choose.connect_clicked(move |_| {
-        let dialog = gtk::FileDialog::builder().title(t(Key::Choose)).modal(true).build();
+        // The desktop's own folder dialog (through its portal, where there
+        // is one).
+        let dialog = gtk::FileChooserNative::new(Some(t(Key::Choose)), Some(&w), gtk::FileChooserAction::SelectFolder, None, None);
+        dialog.set_modal(true);
         let u = u.clone();
-        dialog.select_folder(Some(&w), gtk::gio::Cancellable::NONE, move |chosen| {
-            let Some(folder) = chosen.ok().and_then(|f| f.path()) else { return };
-            u.settings.borrow_mut().game = Some(folder);
-            if let Err(e) = u.settings.borrow().save() {
-                eprintln!("wc3-launcher: settings not saved: {e}");
+        dialog.connect_response(move |d, response| {
+            if response == gtk::ResponseType::Accept {
+                if let Some(folder) = d.file().and_then(|f| f.path()) {
+                    u.settings.borrow_mut().game = Some(folder);
+                    if let Err(e) = u.settings.borrow().save() {
+                        eprintln!("wc3-launcher: settings not saved: {e}");
+                    }
+                    u.show();
+                }
             }
-            u.show();
+            d.destroy();
         });
+        dialog.show();
     });
     let u = ui.clone();
     play_button.connect_clicked(move |_| {

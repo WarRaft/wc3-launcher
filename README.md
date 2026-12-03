@@ -34,7 +34,7 @@ joined and hosted (wc3-run's README, "Plan").
 
 `cargo build --release`, beside [bni-rs](https://github.com/WarRaft/bni-rs)
 and [parser-rs](https://github.com/WarRaft/parser-rs) (used by path).
-Linux needs GTK 4's headers (`libgtk-4-dev`). Windows: the manifest
+Linux needs GTK 4.6 or later (Ubuntu 22.04's) and its headers (`libgtk-4-dev`). Windows: the manifest
 (today's common controls, the DPI per monitor) is put in the program by
 `embed-resource` (rc.exe with MSVC, windres with MinGW).
 
@@ -44,4 +44,4 @@ Linux needs GTK 4's headers (`libgtk-4-dev`). Windows: the manifest
 - Windows 11 (the VM): the window in the system's look, scaled to the
   screen's DPI; Choose… opens the shell's folder dialog; Enter starts the
   game.
-- Linux: built by CI only.
+- Linux (Ubuntu 22.04, GTK 4.6, in Parallels): the window in the desktop's look.
