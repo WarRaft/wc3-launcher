@@ -31,8 +31,9 @@ under one account) and downloads its map into the game's `Maps\Download`
   its countdown, the lobby asked twice a second. When the countdown ends
   the launcher starts the game (wc3-run with `WC3RUN_JOIN`, the player's
   name in the game: from the main menu, with no menu shown, straight to
-  the loading), tells it there's a game on the local network (the site's
-  announcement, GAMEINFO, to UDP 6112 from 127.0.0.1, every 2 s, with the
+  the loading; its UDP 6112 a free port of its own, `WC3RUN_UDP_PORT`: two
+  games on one machine apart), tells it there's a game on the local
+  network (the site's announcement, GAMEINFO, to that port from 127.0.0.1, every 2 s, with the
   port of a TCP listener of its own on 127.0.0.1), and carries its TCP
   bytes to the site's bot over a WebSocket (`/api/play`, rustls with ring
   and webpki's roots) and back; the bot starts the game once everyone's

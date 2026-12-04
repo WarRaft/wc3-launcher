@@ -236,12 +236,16 @@ impl Drop for Bridge {
 }
 
 /// The game's LAN port: `WC3RUN_UDP_PORT`'s, else 6112.
-fn game_port() -> u16 {
-    std::env::var("WC3RUN_UDP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(6112)
+/// A UDP port free now, for a game started by the launcher (wc3-run's
+/// `WC3RUN_UDP_PORT`: its 6112 there): two games on one machine would
+/// share 6112, and an announcement to it reaches one of them.
+pub fn free_udp_port() -> u16 {
+    std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.local_addr()).map(|a| a.port()).unwrap_or(6112)
 }
 
-/// Joins the site's game `id` (signed in: `token`, the owner's say).
-pub fn join(id: &str, token: Option<String>) -> Result<Bridge, String> {
+/// Joins the site's game `id` (signed in: `token`), announced to the game
+/// at UDP `udp` on this machine.
+pub fn join(id: &str, token: Option<String>, udp: u16) -> Result<Bridge, String> {
     let first = gameinfo(id)?.ok_or("the game is gone")?;
     let stop = Arc::new(AtomicBool::new(false));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
@@ -251,7 +255,7 @@ pub fn join(id: &str, token: Option<String>) -> Result<Bridge, String> {
         .name("lobby".into())
         .spawn(move || {
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime");
-            rt.block_on(carry(id2, token, listener, port, first, stop2));
+            rt.block_on(carry(id2, token, listener, port, first, stop2, udp));
         })
         .map_err(|e| e.to_string())?;
     Ok(Bridge { stop })
@@ -266,11 +270,11 @@ fn with_port(mut info: Vec<u8>, port: u16) -> Vec<u8> {
     info
 }
 
-async fn carry(id: String, token: Option<String>, listener: std::net::TcpListener, port: u16, first: Vec<u8>, stop: Arc<AtomicBool>) {
+async fn carry(id: String, token: Option<String>, listener: std::net::TcpListener, port: u16, first: Vec<u8>, stop: Arc<AtomicBool>, game_udp: u16) {
     let _ = listener.set_nonblocking(true);
     let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
     let Ok(udp) = tokio::net::UdpSocket::bind("127.0.0.1:0").await else { return };
-    let to = ("127.0.0.1", game_port());
+    let to = ("127.0.0.1", game_udp);
     let mut info = with_port(first, port);
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut n = 0u32;
@@ -540,7 +544,7 @@ impl Lobby {
     /// countdown ends, the game is started with `play` (this player's name
     /// in the game given: the game joins with no menu) and carried to the
     /// site.
-    pub fn join(&self, id: &str, game_dir: Option<std::path::PathBuf>, play: impl FnOnce(&str) -> Result<(), String> + Send + 'static) {
+    pub fn join(&self, id: &str, game_dir: Option<std::path::PathBuf>, play: impl FnOnce(&str, u16) -> Result<(), String> + Send + 'static) {
         use crate::text::{Key, t};
         let Some(token) = self.0.lock().expect("the lobby").token.clone() else {
             return self.say(t(Key::SignInFirst));
@@ -566,7 +570,7 @@ impl Lobby {
     }
 
     /// The lobby joined, till it's left or the game's over.
-    fn room(&self, id: String, token: String, you: String, game_dir: Option<std::path::PathBuf>, play: impl FnOnce(&str) -> Result<(), String>) {
+    fn room(&self, id: String, token: String, you: String, game_dir: Option<std::path::PathBuf>, play: impl FnOnce(&str, u16) -> Result<(), String>) {
         use crate::text::{Key, t};
         let here = |me: &Lobby| me.0.lock().expect("the lobby").view.joined.as_deref() == Some(id.as_str());
         let mut map_ready = false;
@@ -607,9 +611,10 @@ impl Lobby {
             });
             if go {
                 if let Some(play) = play.take() {
-                    match join(&id, Some(token.clone())) {
+                    let udp = free_udp_port();
+                    match join(&id, Some(token.clone()), udp) {
                         Ok(b) => {
-                            let said = match play(&you) {
+                            let said = match play(&you, udp) {
                                 Ok(()) => t(Key::GameStarting).to_string(),
                                 Err(e) => e,
                             };
@@ -640,7 +645,7 @@ impl Lobby {
     }
 
     /// Hosts the site's map `file` and joins its lobby.
-    pub fn host(&self, file: &str, game_dir: Option<std::path::PathBuf>, play: impl FnOnce(&str) -> Result<(), String> + Send + 'static) {
+    pub fn host(&self, file: &str, game_dir: Option<std::path::PathBuf>, play: impl FnOnce(&str, u16) -> Result<(), String> + Send + 'static) {
         use crate::text::Key;
         let Some(token) = self.0.lock().expect("the lobby").token.clone() else {
             return self.say(crate::text::t(Key::SignInFirst));

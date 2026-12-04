@@ -120,27 +120,27 @@ pub fn play(exe: &Path) -> Result<(), String> {
 }
 
 /// The game started for the lobby, joining its game with no menu as
-/// `name` (wc3-run's `WC3RUN_JOIN`), unless the one started before still
-/// runs.
-pub fn play_once(exe: &Path, name: &str) -> Result<(), String> {
+/// `name` (wc3-run's `WC3RUN_JOIN`), its UDP 6112 at `udp` (two games on
+/// one machine apart), unless the one started before still runs.
+pub fn play_once(exe: &Path, name: &str, udp: u16) -> Result<(), String> {
     static GAME: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
     let mut g = GAME.lock().unwrap();
     if g.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
         return Ok(());
     }
     let run = wc3_run().ok_or_else(|| text::t(text::Key::NoWc3Run).to_string())?;
-    *g = Some(std::process::Command::new(run).arg(exe).env("WC3RUN_JOIN", name).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn().map_err(|e| e.to_string())?);
+    *g = Some(std::process::Command::new(run).arg(exe).env("WC3RUN_JOIN", name).env("WC3RUN_UDP_PORT", udp.to_string()).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn().map_err(|e| e.to_string())?);
     Ok(())
 }
 
 /// What the lobby starts the game with: the settings' folder's, if it's
 /// the game (`WC3_GAME` instead, to try), and the folder (the map
 /// downloaded there).
-pub fn lobby_game() -> (Option<PathBuf>, impl FnOnce(&str) -> Result<(), String> + Send + 'static) {
+pub fn lobby_game() -> (Option<PathBuf>, impl FnOnce(&str, u16) -> Result<(), String> + Send + 'static) {
     let game = std::env::var_os("WC3_GAME").map(PathBuf::from).or(Settings::load().game);
     let dir = game.clone().filter(|g| matches!(check(g), Game::Ready(..)));
-    (dir, move |name: &str| match game.as_deref().map(check) {
-        Some(Game::Ready(_, exe)) => play_once(&exe, name),
+    (dir, move |name: &str, udp: u16| match game.as_deref().map(check) {
+        Some(Game::Ready(_, exe)) => play_once(&exe, name, udp),
         _ => Err(text::t(text::Key::ChooseFolder).to_string()),
     })
 }
@@ -192,6 +192,23 @@ fn main() {
     // settings', or `WC3_GAME`): the lobby printed as it changes, the game
     // started after the countdown; `--start` (the owner) starts it.
     let args: Vec<String> = std::env::args().collect();
+    // `wc3-launcher sign-in`: Sign in without the window, the page's
+    // address printed (to open in any browser); the token kept in the
+    // settings as the window's.
+    if args.get(1).map(String::as_str) == Some("sign-in") {
+        match signin::sign_in(|page, opened| println!("{page}{}", opened.err().map(|e| format!("\n({e})")).unwrap_or_default())) {
+            Ok(token) => {
+                let mut s = Settings::load();
+                s.token = Some(token.clone());
+                match s.save() {
+                    Ok(()) => println!("signed in{}", signin::me(&token).map(|(_, n)| format!(" as {n}")).unwrap_or_default()),
+                    Err(e) => eprintln!("the settings: {e}"),
+                }
+            }
+            Err(e) => eprintln!("{e}"),
+        }
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("join") {
         let Some(token) = std::env::var("WARRAFT_TOKEN").ok().filter(|t| !t.is_empty()) else {
             return eprintln!("WARRAFT_TOKEN: the site's token");
