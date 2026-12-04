@@ -124,6 +124,10 @@ waits and says where the release is, or what failed.
   the site's bot, started by the owner's `!start`, both playing it. The
   window on macOS, Windows 11 and Ubuntu 22.04 (the site's maps listed
   from warraft.org; TLS by ring on each).
+- On warraft.org (through Cloudflare and nginx): two games of wc3-run
+  on one Mac joined a game hosted there (Последние Стражи, 3.9 MB: the
+  map downloaded from the bot by both), started, loaded, both at the
+  map's opening in step.
 
 - macOS: the window, the folder checked, Play's command starting the game;
   the .app opened by Finder's `open`, its icon.
