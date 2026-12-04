@@ -218,14 +218,14 @@ impl Launcher {
         let said = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         // Selectable: the sign-in page's address copied from it.
         said.setSelectable(true);
-        said.setFrame(rect(20.0, d + 12.0, w - 40.0, 62.0));
+        said.setFrame(rect(20.0, d - 46.0, w - 40.0, 120.0));
         status.setFrame(rect(20.0, h - 96.0, w - 160.0, 40.0));
         play.setFrame(rect(w - 125.0, h - 90.0, 110.0, 30.0));
         let sep = objc2_app_kit::NSBox::new(mtm);
         sep.setBoxType(objc2_app_kit::NSBoxType::Separator);
         sep.setFrame(rect(20.0, d + 222.0, w - 40.0, 1.0));
         let room = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
-        room.setFrame(rect(20.0, 50.0, w - 40.0, 140.0));
+        room.setFrame(rect(20.0, 50.0, w - 40.0, 90.0));
         room.setSelectable(true);
         let chat = NSTextField::new(mtm);
         chat.setFrame(rect(20.0, 16.0, w - 160.0, 24.0));

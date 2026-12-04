@@ -416,6 +416,8 @@ struct Inner {
     token: Option<String>,
     bridge: Option<Bridge>,
     busy: bool,
+    /// The sign-in page the launcher waits on (Sign in again opens it again).
+    signing_in: Option<String>,
 }
 
 #[derive(Clone)]
@@ -491,31 +493,45 @@ impl Lobby {
         });
     }
 
-    /// Signs in through the browser; the token kept in the settings.
+    /// Signs in through the browser; the token kept in the settings. While
+    /// it waits for the browser, Sign in opens its page again.
     pub fn sign_in(&self) {
         use crate::text::{Key, t};
+        let said = |page: &str, opened: Result<(), String>| match opened {
+            Ok(()) => format!("{} {page}", t(Key::SigningIn)),
+            Err(e) => format!("{} ({e}) {page}", t(Key::SigningIn)),
+        };
+        if let Some(page) = self.0.lock().expect("the lobby").signing_in.clone() {
+            let opened = crate::signin::open(&page);
+            return self.say(said(&page, opened));
+        }
         self.say(t(Key::SigningIn));
-        self.task(|me| match crate::signin::sign_in(|page, opened| {
-            me.say(match opened {
-                Ok(()) => format!("{} {page}", t(Key::SigningIn)),
-                Err(e) => format!("{} ({e}) {page}", t(Key::SigningIn)),
-            })
-        }) {
-            Ok(token) => {
-                let mut s = crate::Settings::load();
-                s.token = Some(token.clone());
-                let _ = s.save();
-                let who = crate::signin::me(&token);
+        self.task(move |me| {
+            let r = crate::signin::sign_in(|page, opened| {
+                let text = said(page, opened);
                 me.change(|i| {
-                    i.token = Some(token);
-                    if let Some((id, name)) = who {
-                        i.user_id = Some(id);
-                        i.view.user = Some(name);
-                    }
-                    i.view.said = t(Key::SignedIn).into();
+                    i.signing_in = Some(page.to_string());
+                    i.view.said = text;
                 });
+            });
+            me.change(|i| i.signing_in = None);
+            match r {
+                Ok(token) => {
+                    let mut s = crate::Settings::load();
+                    s.token = Some(token.clone());
+                    let _ = s.save();
+                    let who = crate::signin::me(&token);
+                    me.change(|i| {
+                        i.token = Some(token);
+                        if let Some((id, name)) = who {
+                            i.user_id = Some(id);
+                            i.view.user = Some(name);
+                        }
+                        i.view.said = t(Key::SignedIn).into();
+                    });
+                }
+                Err(e) => me.say(format!("{} {e}", t(Key::SignInFailed))),
             }
-            Err(e) => me.say(format!("{} {e}", t(Key::SignInFailed))),
         });
     }
 
