@@ -26,9 +26,13 @@ joined and hosted.
   A lobby's game starts **at its map's loading**: the game boots and
   joins under a cover (black, "The game is starting.") with its sound
   muted (wc3-run's `host::set_muted`), its menu never seen or heard; the
-  cover comes off when the bridge sees the bot tell the game its
-  countdown is over (W3GS_COUNTDOWN_END, `lobby::map_loads`), a minute
-  at most. Play (no lobby) shows the game at once.
+  cover comes off when the bridge has seen the bot tell the game its
+  countdown is over (W3GS_COUNTDOWN_END, `lobby::map_loads`) and the game
+  has opened the map again after that (wc3-run's `host::map_opens`: its
+  loading screen next, the first frame seen), two minutes at most (the
+  bot waits a minute for the players' games). Under the cover there's
+  little anyway: wc3-run, joining, answers the main menu's `-loadfile`
+  check as handled, so the menu never shows (its scene only). Play (no lobby) shows the game at once.
   Closing the window or Quit while it runs asks the game to close (in a
   game it asks first). A game run leaves its state in the process: when
   it ends the launcher starts itself again (`exec`, the same pid). On
