@@ -20,6 +20,18 @@ pub fn site() -> String {
     std::env::var("WARRAFT_URL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "https://warraft.org".into()).trim_end_matches('/').to_string()
 }
 
+/// This window's seat: a lobby's player is a user and a window of theirs
+/// (made at random as the launcher starts), so one user may play in
+/// several windows, or on two machines.
+pub fn seat() -> &'static str {
+    static SEAT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SEAT.get_or_init(|| {
+        let mut b = [0u8; 8];
+        getrandom::fill(&mut b).expect("the system's random numbers");
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    })
+}
+
 /// A game on the site.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hosted {
@@ -101,14 +113,14 @@ fn is_map(n: &str) -> bool {
 /// A map of the site hosted by its bot for the signed-in user.
 pub fn host(token: &str, file: &str, name: &str) -> Result<Hosted, String> {
     let body = serde_json::json!({ "file": file, "name": name });
-    let r = agent().post(format!("{}/api/games", site())).header("Authorization", &format!("Bearer {token}")).header("Content-Type", "application/json").send(body.to_string());
+    let r = agent().post(format!("{}/api/games?seat={}", site(), seat())).header("Authorization", &format!("Bearer {token}")).header("Content-Type", "application/json").send(body.to_string());
     Ok(Hosted::of(&answer(r)?))
 }
 
 /// A player's act in a game's lobby: `join` (their name in the game), `leave`,
 /// `start` (the owner's: the countdown), `say` (`body`: `{text}`).
 pub fn act(token: &str, id: &str, what: &str, body: Option<Value>) -> Result<Value, String> {
-    let r = agent().post(format!("{}/api/games/{id}/{what}", site())).header("Authorization", &format!("Bearer {token}"));
+    let r = agent().post(format!("{}/api/games/{id}/{what}?seat={}", site(), seat())).header("Authorization", &format!("Bearer {token}"));
     answer(match body {
         Some(b) => r.header("Content-Type", "application/json").send(b.to_string()),
         None => r.send_empty(),
@@ -178,7 +190,7 @@ fn download_map(game_dir: &std::path::Path, file: &str, name: &str) -> Result<()
 
 /// A game as the site gives it to `token`'s player, or none: it's gone.
 fn game(id: &str, token: Option<&str>) -> Result<Option<Value>, String> {
-    let mut r = agent().get(format!("{}/api/games/{id}", site()));
+    let mut r = agent().get(format!("{}/api/games/{id}?seat={}", site(), seat()));
     if let Some(t) = token {
         r = r.header("Authorization", &format!("Bearer {t}"));
     }
@@ -312,7 +324,7 @@ async fn connect(id: &str, token: Option<&str>) -> Result<tokio_tungstenite::Web
         None => (false, site.as_str()),
     };
     let host = rest.split('/').next().unwrap_or(rest).to_string();
-    let url = format!("{}://{host}/api/play?game={id}", if tls { "wss" } else { "ws" });
+    let url = format!("{}://{host}/api/play?game={id}&seat={}", if tls { "wss" } else { "ws" }, seat());
     let mut req = url.into_client_request().map_err(|e| e.to_string())?;
     if let Some(t) = token {
         req.headers_mut().insert("Authorization", format!("Bearer {t}").parse().map_err(|_| "token")?);

@@ -23,7 +23,9 @@ joined and hosted.
   asked every 3 seconds on a thread of the lobby's own (the window draws
   it on a timer, never waits for the site). A game's lobby is the site's
   and the launcher's, not the game's: **Join** (signed in) puts the
-  player in it and downloads its map into the game's `Maps\Download`
+  player in it (a player is the user and this window: a seat made at random as the
+launcher starts, so one may play in several windows, or on two machines
+under one account) and downloads its map into the game's `Maps\Download`
   (the name the bot gives it there); the window shows its players (the
   owner ★), its chat (**Say**) and, once the owner's **Start** began it,
   its countdown, the lobby asked twice a second. When the countdown ends
@@ -126,7 +128,8 @@ waits and says where the release is, or what failed.
 - The lobby in the launcher (macOS, against the site run here): two
   `wc3-launcher join` (two users, one game folder, the second's UDP on
   6113), the map downloaded, the chat, the owner's countdown 5…1, both
-  games started with no menu and playing.
+  games started with no menu and playing. And one user in two windows
+  (hosttest, hosttest2) in one game, both playing.
 - The lobby (macOS, against the site run here): two games of wc3-run
   on one Mac (the second's UDP on 6113: `WC3RUN_UDP_PORT`, which the
   launcher follows), each joined by a launcher, the map downloaded from
