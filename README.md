@@ -27,8 +27,8 @@ joined and hosted (wc3-run's README, "Plan").
   ```
 
   The value a BNI string as bni-rs writes it (`string::quote`).
-- **Linux desktop entries**, written by the launcher at start (no
-  installer), where they differ, in `~/.local/share/applications`:
+- **Linux desktop entries**, written by the launcher at start when no
+  package put them (the .deb below), where they differ, in `~/.local/share/applications`:
   `org.warraft.Launcher.desktop` (Warcraft III in the applications, the
   launcher where it is), the icon (`icons/hicolor/scalable/apps`) and `org.warraft.Game.desktop` (hidden: names
   wc3-run's window, whose app id is `org.warraft.Game`).
@@ -67,6 +67,18 @@ raft); in the system's language (English, Russian, Ukrainian, Belarusian).
 Uninstalling leaves the settings (`%APPDATA%\wc3`: other wc3 tools read
 them). `/S` installs and uninstalls silently.
 
+### Linux: the .deb
+
+`./deb.sh` (on Debian or Ubuntu: `dpkg-deb`) makes
+`target/wc3-launcher_<version>_amd64.deb`: the launcher and wc3-run
+(`$WC3_RUN`, else `../wc3-run/target/release/wc3-run`) in
+`/usr/lib/wc3-launcher`, `/usr/games/wc3-launcher`, the desktop entries and
+the icon in `/usr/share`. It depends on GTK 4.6 and glibc 2.35 (Ubuntu
+22.04 and later) and on what wc3-run loads itself: ALSA, Vulkan, Wayland
+or X11, xkbcommon. Run from the package, the launcher writes no entries of
+its own (they would hide the package's) and takes away those an earlier
+run without it wrote.
+
 ## Tested
 
 - macOS: the window, the folder checked, Play's command starting the game;
@@ -75,4 +87,6 @@ them). `/S` installs and uninstalls silently.
   screen's DPI; Choose… opens the shell's folder dialog; Enter starts the
   game. The installer: its pages, the launcher run from where it put it,
   installing and uninstalling silently (files, shortcut, Settings' entry).
-- Linux (Ubuntu 22.04, GTK 4.6, in Parallels): the window in the desktop's look.
+- Linux (Ubuntu 22.04, GTK 4.6, in Parallels): the window in the desktop's look;
+  the .deb installed by apt (its dependencies, the menu, the icon, the
+  user's entries taken away) and removed.

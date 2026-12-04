@@ -1,5 +1,5 @@
 //! Linux: the desktop entries, written by the launcher itself at start
-//! (no installer): the launcher in the desktop's applications, and the
+//! when no package put them (deb.sh's): the launcher in the desktop's applications, and the
 //! game's window (wc3-run's `org.warraft.Game`) named, with the site's
 //! raft for their icon. In `$XDG_DATA_HOME` (`~/.local/share`):
 //! `applications/` and `icons/hicolor/scalable/apps/`; written when what's
@@ -55,9 +55,17 @@ fn write(file: &Path, bytes: &[u8]) {
     }
 }
 
-/// The entries and the icon, where they differ.
+/// The entries and the icon, where they differ. Installed by a package
+/// (under `/usr`): the package's own are there, and the user's would hide
+/// them, so ours from an earlier run without it go.
 pub fn install() {
     let (Some(data), Ok(exe)) = (data_home(), std::env::current_exe()) else { return };
+    if exe.starts_with("/usr") {
+        for file in [format!("applications/{LAUNCHER}.desktop"), format!("applications/{GAME}.desktop"), format!("icons/hicolor/scalable/apps/{LAUNCHER}.svg")] {
+            let _ = std::fs::remove_file(data.join(file));
+        }
+        return;
+    }
     // Named by its path: a theme's folder made now isn't seen by a running
     // GNOME Shell until the next login.
     let icon = data.join(format!("icons/hicolor/scalable/apps/{LAUNCHER}.svg"));
