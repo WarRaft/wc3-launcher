@@ -2,9 +2,11 @@ name: release
 # A tag v<version> (publish.sh pushes it): wc3-run and the launcher built,
 # the three installers made by the repo's own scripts, a GitHub release
 # with them (its notes: the commits since the last, GitHub's).
+# By hand (workflow_dispatch): the installers built, no release.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -68,6 +70,7 @@ jobs:
 
   release:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
