@@ -45,8 +45,6 @@ struct Ivars {
     /// menu and joining unseen, unheard.
     cover: RefCell<Option<Retained<objc2_app_kit::NSView>>>,
     covered_at: Cell<Option<std::time::Instant>>,
-    /// Maps opened by the game when the bot ended the countdown.
-    opens_at_end: Cell<Option<u32>>,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
@@ -192,24 +190,13 @@ define_class!(
         /// The cover taken off the game once its map loads.
         #[unsafe(method(uncover:))]
         fn uncover(&self, timer: Option<&AnyObject>) {
-            // The countdown's end, then the map opened to load (its loading
-            // screen next); two minutes at most (the bot waits a minute for
-            // the players' games).
+            // The loading screen on the screen (wc3-run's: made, two frames
+            // since); two minutes at most (the bot waits a minute for the
+            // players' games).
             let iv = self.ivars();
             let long = iv.covered_at.get().is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(120));
-            if !long {
-                if !crate::lobby::map_loads() {
-                    return;
-                }
-                let opens = wc3_run::win::host::map_opens();
-                match iv.opens_at_end.get() {
-                    None => {
-                        iv.opens_at_end.set(Some(opens));
-                        return;
-                    }
-                    Some(o) if opens <= o => return,
-                    _ => {}
-                }
+            if !long && !wc3_run::game::join::loading_shown() {
+                return;
             }
             log::info!("the game shown: its map loads");
             if let Some(c) = self.ivars().cover.borrow_mut().take() {
