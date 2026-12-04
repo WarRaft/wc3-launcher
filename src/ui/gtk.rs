@@ -118,7 +118,7 @@ fn build(app: &gtk::Application) {
     let maps = gtk::DropDown::builder().hexpand(true).build();
     let host = gtk::Button::with_label(t(Key::Host));
     let start = gtk::Button::with_label(t(Key::Start));
-    let said = gtk::Label::builder().xalign(0.0).wrap(true).build();
+    let said = gtk::Label::builder().xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).selectable(true).build();
     grid.attach(&gtk::Separator::new(gtk::Orientation::Horizontal), 0, 3, 3, 1);
     grid.attach(&user, 0, 4, 2, 1);
     grid.attach(&sign_in, 2, 4, 1, 1);

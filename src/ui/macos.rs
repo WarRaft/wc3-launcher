@@ -216,6 +216,8 @@ impl Launcher {
         let sign_in = button(Key::SignIn, sel!(signIn:));
         sign_in.setFrame(rect(w - 125.0, d + 180.0, 110.0, 30.0));
         let said = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+        // Selectable: the sign-in page's address copied from it.
+        said.setSelectable(true);
         said.setFrame(rect(20.0, d + 12.0, w - 40.0, 62.0));
         status.setFrame(rect(20.0, h - 96.0, w - 160.0, 40.0));
         play.setFrame(rect(w - 125.0, h - 90.0, 110.0, 30.0));

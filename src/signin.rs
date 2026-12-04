@@ -22,23 +22,32 @@ fn random(n: usize) -> String {
     b64(&b)
 }
 
-/// The system's browser opened at `url`.
-pub fn open(url: &str) {
-    let r = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).spawn()
+/// The system's browser opened at `url`: whether it was.
+pub fn open(url: &str) -> Result<(), String> {
+    let mut c = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("/usr/bin/open");
+        c.arg(url);
+        c
     } else if cfg!(windows) {
-        std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn()
+        let mut c = std::process::Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
     } else {
-        std::process::Command::new("xdg-open").arg(url).spawn()
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
     };
-    if let Err(e) = r {
-        eprintln!("wc3-launcher: the browser: {e}");
+    match c.status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("the browser: {s}")),
+        Err(e) => Err(format!("the browser: {e}")),
     }
 }
 
 /// Signs in (waits for the user in the browser, 5 minutes at most): the
-/// token.
-pub fn sign_in() -> Result<String, String> {
+/// token. `shown`: the page's address, and whether the browser was opened
+/// at it (else it's for the user to open: the window shows it).
+pub fn sign_in(shown: impl Fn(&str, Result<(), String>)) -> Result<String, String> {
     let site = crate::lobby::site();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let redirect = format!("http://127.0.0.1:{}/signed-in", listener.local_addr().map_err(|e| e.to_string())?.port());
@@ -53,11 +62,12 @@ pub fn sign_in() -> Result<String, String> {
     let challenge = b64(&Sha256::digest(verifier.as_bytes()));
     let state = random(16);
     let enc = |s: &str| -> String { url_encode(s) };
-    open(&format!(
+    let page = format!(
         "{site}/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={challenge}&code_challenge_method=S256&state={state}",
         enc(&client),
         enc(&redirect)
-    ));
+    );
+    shown(&page, open(&page));
 
     // The browser's way back: one request with ?code=&state=.
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;

@@ -45,7 +45,9 @@ under one account) and downloads its map into the game's `Maps\Download`
   `--start`, the owner's, starts it once two are in with the map: to try it.
 - **Signing in** (`signin.rs`): **Sign in…** registers the launcher
   with the site as a program (OAuth, PKCE; an address on 127.0.0.1 to
-  come back to), opens the site in the browser, the user allows it there;
+  come back to), opens the site in the browser (the page's address shown in the window
+too, to open by hand, with the browser's error if it couldn't be
+opened), the user allows it there;
   the token is kept in the settings till it's revoked on the site (its
   connections, `/files`).
 - **Settings**: `launcher.bni` in the settings folder for wc3

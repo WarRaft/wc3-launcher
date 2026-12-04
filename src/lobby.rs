@@ -495,7 +495,12 @@ impl Lobby {
     pub fn sign_in(&self) {
         use crate::text::{Key, t};
         self.say(t(Key::SigningIn));
-        self.task(|me| match crate::signin::sign_in() {
+        self.task(|me| match crate::signin::sign_in(|page, opened| {
+            me.say(match opened {
+                Ok(()) => format!("{} {page}", t(Key::SigningIn)),
+                Err(e) => format!("{} ({e}) {page}", t(Key::SigningIn)),
+            })
+        }) {
             Ok(token) => {
                 let mut s = crate::Settings::load();
                 s.token = Some(token.clone());
