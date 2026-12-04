@@ -12,8 +12,22 @@ joined and hosted.
   there is said at once: Warcraft III 1.26a (Game.dll's file version,
   1.26.0.6401), another version (wc3-run runs 1.26a only), or not the
   game (no Game.dll).
-- **Play**: wc3-run started on the folder's War3.exe, in a process of its
-  own (the launcher stays). Enter plays.
+- **Play**: the game on the folder's War3.exe. Enter plays. On macOS
+  it's played **in the launcher's window** (`game.rs`): wc3-run is a
+  library of the launcher, run in its process on the main thread (from a
+  timer of the window's), drawing in a view of the window and taking its
+  events from there (wc3-run's `host/embed.rs`); the window takes the
+  game's size (4:3, three quarters of the screen's height), the lobby's
+  views make way. One process from the lobby to the game's end: the
+  site's connection never handed over, and the launcher's own views can
+  lie over the game (a layer above the game's view: the global chat
+  later). The game's memory (the low 4 GB) is reserved first of all, before
+  AppKit (`game::prepare`), the binary linked as wc3-run's (`build.rs`).
+  Closing the window or Quit while it runs asks the game to close (in a
+  game it asks first). A game run leaves its state in the process: when
+  it ends the launcher starts itself again (`exec`, the same pid). On
+  Windows and Linux, and for `join` from a terminal, wc3-run is started
+  in a process of its own (the launcher stays) — the window there next.
 - **wc3-run** is looked for: `WC3_RUN`, beside the launcher (they ship
   together), on `PATH`, in the settings folder for wc3 (a developer links
   their build there).

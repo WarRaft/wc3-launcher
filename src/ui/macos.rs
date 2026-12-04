@@ -38,6 +38,9 @@ struct Ivars {
     drawn: Cell<u64>,
     game_ids: RefCell<Vec<String>>,
     map_files: RefCell<Vec<String>>,
+    /// The game asked for, started by a timer of its own (the lobby's
+    /// keeps going while the game runs).
+    asked: RefCell<Option<crate::game::Asked>>,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
@@ -58,9 +61,30 @@ define_class!(
         fn did_finish_launching(&self, _: &NSNotification) {
             self.build();
         }
+
+        /// Quit while the game runs: the game asked to close first.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _: &NSApplication) -> objc2_app_kit::NSApplicationTerminateReply {
+            if crate::game::running() {
+                crate::game::close();
+                return objc2_app_kit::NSApplicationTerminateReply::TerminateCancel;
+            }
+            objc2_app_kit::NSApplicationTerminateReply::TerminateNow
+        }
     }
 
     unsafe impl NSWindowDelegate for Launcher {
+        /// Closed while the game runs: the game asked (in a game it asks
+        /// first), the window kept till it ends.
+        #[unsafe(method(windowShouldClose:))]
+        fn window_should_close(&self, _: &NSWindow) -> objc2::runtime::Bool {
+            if crate::game::running() {
+                crate::game::close();
+                return objc2::runtime::Bool::NO;
+            }
+            objc2::runtime::Bool::YES
+        }
+
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _: &NSNotification) {
             NSApplication::sharedApplication(self.mtm()).terminate(None);
@@ -100,7 +124,40 @@ define_class!(
 
         #[unsafe(method(tick:))]
         fn tick(&self, _: Option<&AnyObject>) {
+            if crate::game::running() {
+                return;
+            }
+            if let Some(a) = crate::game::asked() {
+                *self.ivars().asked.borrow_mut() = Some(a);
+                // SAFETY: the target outlives the timer (the application's delegate).
+                unsafe {
+                    let _ = NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(0.0, self, sel!(startGame:), None, false);
+                }
+            }
             self.draw_lobby();
+        }
+
+        /// The game in the window: the window the game's size (4:3, three
+        /// quarters of the screen's height), the lobby's views gone, a view
+        /// for the game (a layer for views over it later).
+        #[unsafe(method(startGame:))]
+        fn start_game(&self, _: Option<&AnyObject>) {
+            let Some(a) = self.ivars().asked.borrow_mut().take() else { return };
+            let mtm = self.mtm();
+            let window = self.ivars().window.get().unwrap();
+            let screen = objc2_app_kit::NSScreen::mainScreen(mtm).map(|s| s.visibleFrame().size.height).unwrap_or(900.0);
+            let h = (screen * 0.75 / 8.0).round() * 8.0;
+            let w = (h * 4.0 / 3.0).round();
+            window.setContentSize(NSSize::new(w, h));
+            window.center();
+            let content = objc2_app_kit::NSView::initWithFrame(objc2_app_kit::NSView::alloc(mtm), rect(0.0, 0.0, w, h));
+            content.setWantsLayer(true);
+            let view = objc2_app_kit::NSView::initWithFrame(objc2_app_kit::NSView::alloc(mtm), rect(0.0, 0.0, w, h));
+            content.addSubview(&view);
+            window.setContentView(Some(&content));
+            window.makeKeyAndOrderFront(None);
+            let ptr = Retained::into_raw(view) as *mut std::ffi::c_void;
+            crate::game::run(a, ptr);
         }
 
         #[unsafe(method(join:))]
