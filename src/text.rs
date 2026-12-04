@@ -17,6 +17,25 @@ pub enum Key {
     Ready,
     NoWc3Run,
     Started,
+    Games,
+    Join,
+    Leave,
+    Host,
+    Start,
+    SignIn,
+    SigningIn,
+    SignedIn,
+    /// `{name}`.
+    SignedInAs,
+    SignInFailed,
+    SignInFirst,
+    SignedInPage,
+    SignInFailedPage,
+    Joined,
+    NoGames,
+    /// The list's state words.
+    Lobby,
+    Playing,
 }
 
 /// The system's language (its first preferred), lowercase: `ru`, `en-us` ...
@@ -57,6 +76,23 @@ pub fn t(k: Key) -> &'static str {
         Key::Ready => ("Warcraft III {v}.", "Warcraft III {v}."),
         Key::NoWc3Run => ("wc3-run isn't found.", "wc3-run не найден."),
         Key::Started => ("The game is started.", "Игра запущена."),
+        Key::Games => ("Games on WarRaft:", "Игры на WarRaft:"),
+        Key::Join => ("Join", "Войти"),
+        Key::Leave => ("Leave", "Выйти"),
+        Key::Host => ("Host", "Создать"),
+        Key::Start => ("Start", "Начать"),
+        Key::SignIn => ("Sign in…", "Войти на сайт…"),
+        Key::SigningIn => ("Allow the launcher in the browser.", "Разрешите лаунчер в браузере."),
+        Key::SignedIn => ("Signed in.", "Вход выполнен."),
+        Key::SignedInAs => ("Signed in: {name}", "Вы вошли: {name}"),
+        Key::SignInFailed => ("Not signed in:", "Вход не удался:"),
+        Key::SignInFirst => ("Sign in to host a game.", "Чтобы создать игру, войдите на сайт."),
+        Key::SignedInPage => ("Signed in: back to the launcher.", "Вход выполнен: вернитесь в лаунчер."),
+        Key::SignInFailedPage => ("Not signed in. Try again from the launcher.", "Вход не удался. Попробуйте ещё раз из лаунчера."),
+        Key::Joined => ("Joined: in the game, Local Area Network — the game is there.", "Вы в игре: в игре откройте «Локальная сеть» — она там."),
+        Key::NoGames => ("No games now: host one.", "Сейчас игр нет: создайте свою."),
+        Key::Lobby => ("lobby", "лобби"),
+        Key::Playing => ("playing", "идёт"),
     };
     if russian() { ru } else { en }
 }

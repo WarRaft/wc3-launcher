@@ -1,9 +1,11 @@
 //! Win32: a window of fixed size laid out by hand (scaled to the screen's
 //! DPI), the system's message font, the folder chosen by the shell's
-//! folder dialog.
+//! folder dialog; the lobby's games and the site's maps in drop-down
+//! lists, drawn again from the lobby on a timer.
 
 use crate::text::{Key, t};
-use crate::{Settings, check, play, status};
+use crate::lobby::Lobby;
+use crate::{Settings, check, game_line, lobby_game, play, status};
 use std::cell::RefCell;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, GetSysColorBrush, COLOR_WINDOW, HFONT};
@@ -18,6 +20,12 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 const CHOOSE: usize = 1;
 const PLAY: usize = 2;
+const JOIN: usize = 3;
+const HOST: usize = 4;
+const START: usize = 5;
+const SIGN_IN: usize = 6;
+/// `SS_ETCHEDHORZ`: a line.
+const ETCHED_LINE: u32 = 0x10;
 /// `SS_PATHELLIPSIS`: a path shortened in its middle.
 const PATH_ELLIPSIS: u32 = 0x8000;
 
@@ -26,6 +34,70 @@ struct Ui {
     status: HWND,
     play: HWND,
     settings: Settings,
+    lobby: Lobby,
+    games: HWND,
+    maps: HWND,
+    join: HWND,
+    host: HWND,
+    start: HWND,
+    user: HWND,
+    sign_in: HWND,
+    said: HWND,
+    drawn: u64,
+    game_ids: Vec<String>,
+    map_files: Vec<String>,
+}
+
+/// A drop-down list made again, the one at `keep` chosen.
+fn fill(h: HWND, items: &[String], keep: Option<usize>) {
+    unsafe {
+        SendMessageW(h, CB_RESETCONTENT, None, None);
+        for it in items {
+            let w = HSTRING::from(it.as_str());
+            SendMessageW(h, CB_ADDSTRING, None, Some(LPARAM(w.as_ptr() as isize)));
+        }
+        let k = keep.filter(|&k| k < items.len()).unwrap_or(0);
+        SendMessageW(h, CB_SETCURSEL, Some(WPARAM(k)), None);
+    }
+}
+
+fn chosen(h: HWND) -> Option<usize> {
+    let i = unsafe { SendMessageW(h, CB_GETCURSEL, None, None) }.0;
+    usize::try_from(i).ok()
+}
+
+/// The lobby as it is now, if it changed.
+fn draw_lobby(ui: &mut Ui) {
+    let v = ui.lobby.view();
+    if v.version == ui.drawn && v.version != 0 {
+        return;
+    }
+    ui.drawn = v.version;
+    let was = chosen(ui.games).and_then(|i| ui.game_ids.get(i).cloned());
+    let keep = v.joined.clone().or(was);
+    let ids: Vec<String> = v.games.iter().map(|g| g.id.clone()).collect();
+    let mut lines: Vec<String> = v.games.iter().map(game_line).collect();
+    if lines.is_empty() {
+        lines.push(t(Key::NoGames).into());
+    }
+    fill(ui.games, &lines, keep.and_then(|c| ids.iter().position(|i| *i == c)));
+    ui.game_ids = ids;
+    let files: Vec<String> = v.maps.iter().map(|m| m.file.clone()).collect();
+    if ui.map_files != files {
+        fill(ui.maps, &v.maps.iter().map(|m| format!("{} ({})", m.title, m.name)).collect::<Vec<_>>(), chosen(ui.maps));
+        ui.map_files = files;
+    }
+    let mine_waits = v.mine.as_ref().is_some_and(|m| v.games.iter().any(|g| &g.id == m && g.state == "lobby"));
+    set_text(ui.join, t(if v.joined.is_some() { Key::Leave } else { Key::Join }));
+    set_text(ui.user, &v.user.as_deref().map(|n| t(Key::SignedInAs).replace("{name}", n)).unwrap_or_default());
+    set_text(ui.said, &v.said);
+    unsafe {
+        let _ = EnableWindow(ui.games, !ui.game_ids.is_empty() && v.joined.is_none());
+        let _ = EnableWindow(ui.join, v.joined.is_some() || !ui.game_ids.is_empty());
+        let _ = EnableWindow(ui.host, v.user.is_some() && v.mine.is_none() && !ui.map_files.is_empty());
+        let _ = EnableWindow(ui.start, mine_waits);
+        let _ = ShowWindow(ui.sign_in, if v.user.is_some() { SW_HIDE } else { SW_SHOW });
+    }
 }
 
 thread_local! {
@@ -81,6 +153,23 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                         });
                     }
                 }
+                JOIN => UI.with_borrow(|ui| {
+                    let ui = ui.as_ref().unwrap();
+                    if ui.lobby.view().joined.is_some() {
+                        return ui.lobby.leave();
+                    }
+                    if let Some(id) = chosen(ui.games).and_then(|i| ui.game_ids.get(i)) {
+                        ui.lobby.join(id, lobby_game());
+                    }
+                }),
+                HOST => UI.with_borrow(|ui| {
+                    let ui = ui.as_ref().unwrap();
+                    if let Some(file) = chosen(ui.maps).and_then(|i| ui.map_files.get(i)) {
+                        ui.lobby.host(file, lobby_game());
+                    }
+                }),
+                START => UI.with_borrow(|ui| ui.as_ref().unwrap().lobby.start_mine()),
+                SIGN_IN => UI.with_borrow(|ui| ui.as_ref().unwrap().lobby.sign_in()),
                 PLAY => UI.with_borrow(|ui| {
                     let ui = ui.as_ref().unwrap();
                     if let Some(crate::Game::Ready(_, exe)) = ui.settings.game.as_deref().map(check) {
@@ -89,6 +178,14 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 }),
                 _ => {}
             }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            UI.with_borrow_mut(|ui| {
+                if let Some(ui) = ui.as_mut() {
+                    draw_lobby(ui);
+                }
+            });
             LRESULT(0)
         }
         // The labels on the window's own background (not the dialogs' grey).
@@ -154,7 +251,7 @@ pub fn run() {
         let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, &HSTRING::from(t(Key::Title)), style, CW_USEDEFAULT, CW_USEDEFAULT, 0, 0, None, None, Some(instance.into()), None).unwrap();
         // Sized for the screen's DPI, centred on it.
         let scale = GetDpiForWindow(hwnd) as f64 / 96.0;
-        let (w, h) = (560, 150);
+        let (w, h) = (560, 320);
         let mut r = RECT { left: 0, top: 0, right: (w as f64 * scale) as i32, bottom: (h as f64 * scale) as i32 };
         let _ = AdjustWindowRect(&mut r, style, false);
         let (ow, oh) = (r.right - r.left, r.bottom - r.top);
@@ -171,14 +268,32 @@ pub fn run() {
         child(hwnd, st, t(Key::Folder), 0, 0, (20, 26, 100, 20), scale, font);
         let path = child(hwnd, st, "", PATH_ELLIPSIS, 0, (120, 26, w - 250, 20), scale, font);
         child(hwnd, bt, t(Key::Choose), BS_PUSHBUTTON as u32 | WS_TABSTOP.0, CHOOSE, (w - 125, 20, 110, 30), scale, font);
-        let status = child(hwnd, st, "", 0, 0, (20, 64, w - 40, 36), scale, font);
-        let play = child(hwnd, bt, t(Key::Play), BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0, PLAY, (w - 125, 106, 110, 30), scale, font);
+        let status = child(hwnd, st, "", 0, 0, (20, 64, w - 160, 36), scale, font);
+        let play = child(hwnd, bt, t(Key::Play), BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0, PLAY, (w - 125, 60, 110, 30), scale, font);
+        // The lobby.
+        let cb = w!("COMBOBOX");
+        let list = CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0;
+        let push = BS_PUSHBUTTON as u32 | WS_TABSTOP.0;
+        child(hwnd, st, "", ETCHED_LINE, 0, (20, 108, w - 40, 2), scale, font);
+        let user = child(hwnd, st, "", 0, 0, (20, 126, w - 160, 20), scale, font);
+        let sign_in = child(hwnd, bt, t(Key::SignIn), push, SIGN_IN, (w - 125, 120, 110, 30), scale, font);
+        child(hwnd, st, t(Key::Games), 0, 0, (20, 160, w - 40, 20), scale, font);
+        let games = child(hwnd, cb, "", list, 0, (20, 182, w - 160, 240), scale, font);
+        let join = child(hwnd, bt, t(Key::Join), push, JOIN, (w - 125, 180, 110, 30), scale, font);
+        let maps = child(hwnd, cb, "", list, 0, (20, 220, w - 270, 240), scale, font);
+        let host = child(hwnd, bt, t(Key::Host), push, HOST, (w - 245, 218, 110, 30), scale, font);
+        let start = child(hwnd, bt, t(Key::Start), push, START, (w - 125, 218, 110, 30), scale, font);
+        let said = child(hwnd, st, "", 0, 0, (20, 258, w - 40, 52), scale, font);
 
         UI.with_borrow_mut(|ui| {
-            let u = Ui { path, status, play, settings: Settings::load() };
+            let settings = Settings::load();
+            let lobby = Lobby::start(settings.token.clone());
+            let mut u = Ui { path, status, play, settings, lobby, games, maps, join, host, start, user, sign_in, said, drawn: 0, game_ids: vec![], map_files: vec![] };
             show(&u);
+            draw_lobby(&mut u);
             *ui = Some(u);
         });
+        SetTimer(Some(hwnd), 1, 500, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

@@ -1,8 +1,11 @@
 //! GTK 4 (4.6, Ubuntu 22.04's): a grid, the folder chosen by a native
-//! folder chooser (the desktop's own through its portal).
+//! folder chooser (the desktop's own through its portal); the lobby's
+//! games and the site's maps in drop-downs, drawn again from the lobby on
+//! a timer.
 
 use crate::text::{Key, t};
-use crate::{Settings, check, play, status};
+use crate::lobby::Lobby;
+use crate::{Settings, check, game_line, lobby_game, play, status};
 use gtk4 as gtk;
 use gtk::prelude::*;
 use std::cell::RefCell;
@@ -13,9 +16,65 @@ struct Ui {
     status: gtk::Label,
     play: gtk::Button,
     settings: RefCell<Settings>,
+    lobby: Lobby,
+    games: gtk::DropDown,
+    maps: gtk::DropDown,
+    join: gtk::Button,
+    host: gtk::Button,
+    start: gtk::Button,
+    user: gtk::Label,
+    sign_in: gtk::Button,
+    said: gtk::Label,
+    drawn: std::cell::Cell<u64>,
+    game_ids: RefCell<Vec<String>>,
+    map_files: RefCell<Vec<String>>,
+}
+
+/// A drop-down's items made again, the one at `keep` chosen.
+fn fill(d: &gtk::DropDown, items: &[String], keep: Option<usize>) {
+    let refs: Vec<&str> = items.iter().map(String::as_str).collect();
+    d.set_model(Some(&gtk::StringList::new(&refs)));
+    d.set_selected(keep.filter(|&k| k < items.len()).unwrap_or(0) as u32);
+}
+
+fn chosen(d: &gtk::DropDown) -> Option<usize> {
+    let i = d.selected();
+    (i != gtk::INVALID_LIST_POSITION).then_some(i as usize)
 }
 
 impl Ui {
+    /// The lobby as it is now, if it changed.
+    fn draw_lobby(&self) {
+        let v = self.lobby.view();
+        if v.version == self.drawn.get() && v.version != 0 {
+            return;
+        }
+        self.drawn.set(v.version);
+        let was = chosen(&self.games).and_then(|i| self.game_ids.borrow().get(i).cloned());
+        let keep = v.joined.clone().or(was);
+        let ids: Vec<String> = v.games.iter().map(|g| g.id.clone()).collect();
+        let mut lines: Vec<String> = v.games.iter().map(game_line).collect();
+        if lines.is_empty() {
+            lines.push(t(Key::NoGames).into());
+        }
+        fill(&self.games, &lines, keep.and_then(|c| ids.iter().position(|i| *i == c)));
+        self.games.set_sensitive(!ids.is_empty() && v.joined.is_none());
+        *self.game_ids.borrow_mut() = ids;
+        let files: Vec<String> = v.maps.iter().map(|m| m.file.clone()).collect();
+        if *self.map_files.borrow() != files {
+            fill(&self.maps, &v.maps.iter().map(|m| format!("{} ({})", m.title, m.name)).collect::<Vec<_>>(), chosen(&self.maps));
+            *self.map_files.borrow_mut() = files;
+        }
+        let mine_waits = v.mine.as_ref().is_some_and(|m| v.games.iter().any(|g| &g.id == m && g.state == "lobby"));
+        self.join.set_label(t(if v.joined.is_some() { Key::Leave } else { Key::Join }));
+        self.join.set_sensitive(v.joined.is_some() || !v.games.is_empty());
+        self.host.set_sensitive(v.user.is_some() && v.mine.is_none() && !v.maps.is_empty());
+        self.start.set_sensitive(mine_waits);
+        self.user.set_text(&v.user.as_deref().map(|n| t(Key::SignedInAs).replace("{name}", n)).unwrap_or_default());
+        self.sign_in.set_visible(v.user.is_none());
+        self.said.set_text(&v.said);
+    }
+
     /// The folder, what's there, whether Play can.
     fn show(&self) {
         let game = self.settings.borrow().game.clone();
@@ -44,11 +103,76 @@ fn build(app: &gtk::Application) {
     grid.attach(&choose, 2, 0, 1, 1);
     grid.attach(&status_label, 0, 1, 3, 1);
     grid.attach(&play_button, 2, 2, 1, 1);
+    // The lobby.
+    let user = gtk::Label::builder().xalign(0.0).hexpand(true).build();
+    let sign_in = gtk::Button::with_label(t(Key::SignIn));
+    let games = gtk::DropDown::builder().hexpand(true).build();
+    let join = gtk::Button::with_label(t(Key::Join));
+    let maps = gtk::DropDown::builder().hexpand(true).build();
+    let host = gtk::Button::with_label(t(Key::Host));
+    let start = gtk::Button::with_label(t(Key::Start));
+    let said = gtk::Label::builder().xalign(0.0).wrap(true).build();
+    grid.attach(&gtk::Separator::new(gtk::Orientation::Horizontal), 0, 3, 3, 1);
+    grid.attach(&user, 0, 4, 2, 1);
+    grid.attach(&sign_in, 2, 4, 1, 1);
+    grid.attach(&gtk::Label::builder().label(t(Key::Games)).xalign(0.0).build(), 0, 5, 3, 1);
+    grid.attach(&games, 0, 6, 2, 1);
+    grid.attach(&join, 2, 6, 1, 1);
+    let host_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    host_row.append(&maps);
+    host_row.append(&host);
+    grid.attach(&host_row, 0, 7, 2, 1);
+    grid.attach(&start, 2, 7, 1, 1);
+    grid.attach(&said, 0, 8, 3, 1);
     window.set_child(Some(&grid));
     window.set_default_widget(Some(&play_button));
 
-    let ui = Rc::new(Ui { path, status: status_label, play: play_button.clone(), settings: RefCell::new(Settings::load()) });
+    let settings = Settings::load();
+    let lobby = Lobby::start(settings.token.clone());
+    let ui = Rc::new(Ui {
+        path,
+        status: status_label,
+        play: play_button.clone(),
+        settings: RefCell::new(settings),
+        lobby,
+        games,
+        maps,
+        join: join.clone(),
+        host: host.clone(),
+        start: start.clone(),
+        user,
+        sign_in: sign_in.clone(),
+        said,
+        drawn: Default::default(),
+        game_ids: Default::default(),
+        map_files: Default::default(),
+    });
     ui.show();
+    ui.draw_lobby();
+    let u = ui.clone();
+    gtk::glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+        u.draw_lobby();
+        gtk::glib::ControlFlow::Continue
+    });
+    let u = ui.clone();
+    join.connect_clicked(move |_| {
+        if u.lobby.view().joined.is_some() {
+            return u.lobby.leave();
+        }
+        if let Some(id) = chosen(&u.games).and_then(|i| u.game_ids.borrow().get(i).cloned()) {
+            u.lobby.join(&id, lobby_game());
+        }
+    });
+    let u = ui.clone();
+    host.connect_clicked(move |_| {
+        if let Some(file) = chosen(&u.maps).and_then(|i| u.map_files.borrow().get(i).cloned()) {
+            u.lobby.host(&file, lobby_game());
+        }
+    });
+    let u = ui.clone();
+    start.connect_clicked(move |_| u.lobby.start_mine());
+    let u = ui.clone();
+    sign_in.connect_clicked(move |_| u.lobby.sign_in());
 
     let (u, w) = (ui.clone(), window.clone());
     choose.connect_clicked(move |_| {

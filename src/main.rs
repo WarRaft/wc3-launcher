@@ -7,6 +7,8 @@
 
 #[cfg(target_os = "linux")]
 mod desktop;
+mod lobby;
+mod signin;
 mod text;
 mod ui;
 
@@ -18,6 +20,8 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     /// The game's folder.
     pub game: Option<PathBuf>,
+    /// The site's token (signed in: lobby's Host).
+    pub token: Option<String>,
 }
 
 /// The user's settings folder for wc3: `~/Library/Application Support/wc3`,
@@ -41,8 +45,8 @@ impl Settings {
     pub fn load() -> Settings {
         let Some(text) = settings_file().and_then(|f| std::fs::read_to_string(f).ok()) else { return Settings::default() };
         let doc = bni_rs::parse_text(&text);
-        let game = doc.section("game").and_then(|s| s.get("folder").next()).and_then(|i| i.fields.first()).and_then(|f| bni_rs::string::unquote(f).ok());
-        Settings { game: game.filter(|g| !g.is_empty()).map(PathBuf::from) }
+        let value = |sec: &str, key: &str| doc.section(sec).and_then(|s| s.get(key).next()).and_then(|i| i.fields.first()).and_then(|f| bni_rs::string::unquote(f).ok()).filter(|v| !v.is_empty());
+        Settings { game: value("game", "folder").map(PathBuf::from), token: value("site", "token") }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -51,6 +55,9 @@ impl Settings {
         let mut text = String::from("[game]\n");
         if let Some(g) = &self.game {
             text += &format!("folder={}\n", bni_rs::string::quote(&g.to_string_lossy()));
+        }
+        if let Some(t) = &self.token {
+            text += &format!("\n[site]\ntoken={}\n", bni_rs::string::quote(t));
         }
         std::fs::write(file, text)
     }
@@ -112,6 +119,39 @@ pub fn play(exe: &Path) -> Result<(), String> {
     std::process::Command::new(run).arg(exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// The game started for the lobby unless the one started before still
+/// runs.
+pub fn play_once(exe: &Path) -> Result<(), String> {
+    static GAME: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+    let mut g = GAME.lock().unwrap();
+    if g.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
+        return Ok(());
+    }
+    let run = wc3_run().ok_or_else(|| text::t(text::Key::NoWc3Run).to_string())?;
+    *g = Some(std::process::Command::new(run).arg(exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn().map_err(|e| e.to_string())?);
+    Ok(())
+}
+
+/// What the lobby starts the game with: the settings' folder's, if it's
+/// the game (else nothing: the player starts theirs).
+pub fn lobby_game() -> impl FnOnce() -> Result<(), String> + Send + 'static {
+    let game = Settings::load().game;
+    move || match game.as_deref().map(check) {
+        Some(Game::Ready(_, exe)) => play_once(&exe),
+        _ => Ok(()),
+    }
+}
+
+/// A game of the lobby's list as a line.
+pub fn game_line(g: &lobby::Hosted) -> String {
+    use text::Key;
+    let state = match g.state.as_str() {
+        "lobby" => text::t(Key::Lobby),
+        _ => text::t(Key::Playing),
+    };
+    format!("{} — {} ({}/{}, {state})", g.name, g.owner_name, g.taken, g.slots)
+}
+
 /// The status line for a folder (or none chosen).
 pub fn status(game: Option<&Path>) -> (String, bool) {
     use text::Key;
@@ -126,6 +166,22 @@ pub fn status(game: Option<&Path>) -> (String, bool) {
 }
 
 fn main() {
+    // `wc3-launcher join <game>`: a site's game joined without the window
+    // (the bridge alone, till Ctrl+C), to try it.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("join") {
+        let token = std::env::var("WARRAFT_TOKEN").ok().filter(|t| !t.is_empty());
+        match lobby::join(args.get(2).map(String::as_str).unwrap_or(""), token) {
+            Ok(b) => {
+                println!("joined {}: the game is in Local Area Network", b.id);
+                while b.running() {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+            Err(e) => eprintln!("{e}"),
+        }
+        return;
+    }
     #[cfg(target_os = "linux")]
     desktop::install();
     ui::run();
@@ -145,7 +201,8 @@ mod tests {
             std::env::set_var("XDG_CONFIG_HOME", &dir);
         }
         let path = PathBuf::from(r#"C:\Games\Warcraft III "1.26a", ру"#);
-        Settings { game: Some(path.clone()) }.save().unwrap();
+        Settings { game: Some(path.clone()), token: Some("t0k".into()) }.save().unwrap();
+        assert_eq!(Settings::load().token.as_deref(), Some("t0k"));
         assert_eq!(Settings::load().game, Some(path));
         std::fs::remove_dir_all(dir).unwrap();
     }

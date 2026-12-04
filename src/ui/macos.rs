@@ -1,17 +1,19 @@
 //! AppKit: a window of fixed size laid out by hand, the folder chosen by
-//! an `NSOpenPanel`.
+//! an `NSOpenPanel`; the lobby's games and the site's maps in pop-up
+//! buttons, drawn again from the lobby on a timer.
 
 use crate::text::{Key, t};
-use crate::{Settings, check, play, status};
+use crate::lobby::Lobby;
+use crate::{Settings, check, game_line, lobby_game, play, status};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSButton, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSTextField, NSWindow,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSButton, NSLineBreakMode, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSTextField, NSWindow,
     NSWindowDelegate, NSWindowStyleMask,
 };
-use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
-use std::cell::{OnceCell, RefCell};
+use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer};
+use std::cell::{Cell, OnceCell, RefCell};
 
 #[derive(Default)]
 struct Ivars {
@@ -20,6 +22,19 @@ struct Ivars {
     status: OnceCell<Retained<NSTextField>>,
     play: OnceCell<Retained<NSButton>>,
     settings: RefCell<Settings>,
+    lobby: OnceCell<Lobby>,
+    games: OnceCell<Retained<NSPopUpButton>>,
+    maps: OnceCell<Retained<NSPopUpButton>>,
+    join: OnceCell<Retained<NSButton>>,
+    host: OnceCell<Retained<NSButton>>,
+    start: OnceCell<Retained<NSButton>>,
+    user: OnceCell<Retained<NSTextField>>,
+    sign_in: OnceCell<Retained<NSButton>>,
+    said: OnceCell<Retained<NSTextField>>,
+    /// The lobby's view last drawn, and the ids its lists show.
+    drawn: Cell<u64>,
+    game_ids: RefCell<Vec<String>>,
+    map_files: RefCell<Vec<String>>,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
@@ -79,8 +94,59 @@ define_class!(
             };
             self.ivars().status.get().unwrap().setStringValue(&NSString::from_str(&said));
         }
+
+        #[unsafe(method(tick:))]
+        fn tick(&self, _: Option<&AnyObject>) {
+            self.draw_lobby();
+        }
+
+        #[unsafe(method(join:))]
+        fn join(&self, _: Option<&AnyObject>) {
+            let iv = self.ivars();
+            let lobby = iv.lobby.get().unwrap();
+            if lobby.view().joined.is_some() {
+                return lobby.leave();
+            }
+            let i = iv.games.get().unwrap().indexOfSelectedItem();
+            if let Some(id) = usize::try_from(i).ok().and_then(|i| iv.game_ids.borrow().get(i).cloned()) {
+                lobby.join(&id, lobby_game());
+            }
+        }
+
+        #[unsafe(method(host:))]
+        fn host(&self, _: Option<&AnyObject>) {
+            let iv = self.ivars();
+            let i = iv.maps.get().unwrap().indexOfSelectedItem();
+            if let Some(file) = usize::try_from(i).ok().and_then(|i| iv.map_files.borrow().get(i).cloned()) {
+                iv.lobby.get().unwrap().host(&file, lobby_game());
+            }
+        }
+
+        #[unsafe(method(start:))]
+        fn start(&self, _: Option<&AnyObject>) {
+            self.ivars().lobby.get().unwrap().start_mine();
+        }
+
+        #[unsafe(method(signIn:))]
+        fn sign_in(&self, _: Option<&AnyObject>) {
+            self.ivars().lobby.get().unwrap().sign_in();
+        }
     }
 );
+
+/// A pop-up's items made again (titles alike kept: items of its menu,
+/// not titles it would merge), the one at `keep` selected.
+fn fill(popup: &NSPopUpButton, items: &[String], keep: Option<usize>, mtm: MainThreadMarker) {
+    popup.removeAllItems();
+    let menu = popup.menu().unwrap();
+    for it in items {
+        let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(it), None, &NSString::from_str("")) };
+        menu.addItem(&item);
+    }
+    if let Some(k) = keep.filter(|&k| k < items.len()) {
+        popup.selectItemAtIndex(k as isize);
+    }
+}
 
 impl Launcher {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
@@ -91,7 +157,7 @@ impl Launcher {
     /// The window: the folder's row, the status, Play.
     fn build(&self) {
         let mtm = self.mtm();
-        let (w, h) = (560.0, 150.0);
+        let (w, h) = (560.0, 330.0);
         // SAFETY: not released when closed (set below).
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -119,7 +185,30 @@ impl Launcher {
         let play = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(t(Key::Play)), Some(self), Some(sel!(play:)), mtm) };
         play.setFrame(rect(w - 125.0, 14.0, 110.0, 30.0));
         play.setKeyEquivalent(&NSString::from_str("\r"));
-        let views: [&objc2_app_kit::NSView; 5] = [&label, &path, &choose, &status, &play];
+        // The lobby, under the game's rows.
+        let button = |k: Key, action| unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(t(k)), Some(self), Some(action), mtm) };
+        let games_label = NSTextField::labelWithString(&NSString::from_str(t(Key::Games)), mtm);
+        games_label.setFrame(rect(20.0, 150.0, w - 40.0, 20.0));
+        let games = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(18.0, 118.0, w - 160.0, 28.0), false);
+        let join = button(Key::Join, sel!(join:));
+        join.setFrame(rect(w - 125.0, 116.0, 110.0, 30.0));
+        let maps = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(18.0, 84.0, w - 270.0, 28.0), false);
+        let host = button(Key::Host, sel!(host:));
+        host.setFrame(rect(w - 245.0, 82.0, 110.0, 30.0));
+        let start = button(Key::Start, sel!(start:));
+        start.setFrame(rect(w - 125.0, 82.0, 110.0, 30.0));
+        let user = NSTextField::labelWithString(&NSString::from_str(""), mtm);
+        user.setFrame(rect(20.0, 186.0, w - 160.0, 20.0));
+        let sign_in = button(Key::SignIn, sel!(signIn:));
+        sign_in.setFrame(rect(w - 125.0, 180.0, 110.0, 30.0));
+        let said = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+        said.setFrame(rect(20.0, 12.0, w - 40.0, 62.0));
+        status.setFrame(rect(20.0, h - 96.0, w - 160.0, 40.0));
+        play.setFrame(rect(w - 125.0, h - 90.0, 110.0, 30.0));
+        let sep = objc2_app_kit::NSBox::new(mtm);
+        sep.setBoxType(objc2_app_kit::NSBoxType::Separator);
+        sep.setFrame(rect(20.0, 222.0, w - 40.0, 1.0));
+        let views: [&objc2_app_kit::NSView; 15] = [&label, &path, &choose, &status, &play, &sep, &user, &sign_in, &games_label, &games, &join, &maps, &host, &start, &said];
         for v in views {
             view.addSubview(v);
         }
@@ -129,7 +218,14 @@ impl Launcher {
         window.makeKeyAndOrderFront(None);
         let iv = self.ivars();
         let _ = (iv.window.set(window), iv.path.set(path), iv.status.set(status), iv.play.set(play));
+        let _ = (iv.games.set(games), iv.maps.set(maps), iv.join.set(join), iv.host.set(host), iv.start.set(start), iv.user.set(user), iv.sign_in.set(sign_in), iv.said.set(said));
+        let _ = iv.lobby.set(Lobby::start(iv.settings.borrow().token.clone()));
         self.show();
+        self.draw_lobby();
+        // SAFETY: the target outlives the timer (the application's delegate).
+        unsafe {
+            let _ = NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(0.5, self, sel!(tick:), None, true);
+        }
 
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
@@ -146,6 +242,51 @@ impl Launcher {
         let (said, ready) = status(game.as_deref());
         iv.status.get().unwrap().setStringValue(&NSString::from_str(&said));
         iv.play.get().unwrap().setEnabled(ready);
+    }
+}
+
+impl Launcher {
+    /// The lobby as it is now, if it changed.
+    fn draw_lobby(&self) {
+        use crate::text::Key;
+        let iv = self.ivars();
+        let v = iv.lobby.get().unwrap().view();
+        if v.version == iv.drawn.get() && v.version != 0 {
+            return;
+        }
+        iv.drawn.set(v.version);
+        let mtm = self.mtm();
+        let set = |f: &NSTextField, s: &str| f.setStringValue(&NSString::from_str(s));
+
+        let games = iv.games.get().unwrap();
+        let chosen = usize::try_from(games.indexOfSelectedItem()).ok().and_then(|i| iv.game_ids.borrow().get(i).cloned());
+        let chosen = v.joined.clone().or(chosen);
+        let ids: Vec<String> = v.games.iter().map(|g| g.id.clone()).collect();
+        let mut lines: Vec<String> = v.games.iter().map(game_line).collect();
+        if lines.is_empty() {
+            lines.push(t(Key::NoGames).into());
+        }
+        fill(games, &lines, chosen.and_then(|c| ids.iter().position(|i| *i == c)), mtm);
+        games.setEnabled(!ids.is_empty() && v.joined.is_none());
+        *iv.game_ids.borrow_mut() = ids;
+
+        let maps = iv.maps.get().unwrap();
+        let files: Vec<String> = v.maps.iter().map(|m| m.file.clone()).collect();
+        if *iv.map_files.borrow() != files {
+            let chosen = usize::try_from(maps.indexOfSelectedItem()).ok();
+            fill(maps, &v.maps.iter().map(|m| format!("{} ({})", m.title, m.name)).collect::<Vec<_>>(), chosen, mtm);
+            *iv.map_files.borrow_mut() = files;
+        }
+
+        let join = iv.join.get().unwrap();
+        join.setTitle(&NSString::from_str(t(if v.joined.is_some() { Key::Leave } else { Key::Join })));
+        join.setEnabled(v.joined.is_some() || !v.games.is_empty());
+        iv.host.get().unwrap().setEnabled(v.user.is_some() && v.mine.is_none() && !v.maps.is_empty());
+        let mine_waits = v.mine.as_ref().is_some_and(|m| v.games.iter().any(|g| &g.id == m && g.state == "lobby"));
+        iv.start.get().unwrap().setEnabled(mine_waits);
+        set(iv.user.get().unwrap(), &v.user.as_deref().map(|n| t(Key::SignedInAs).replace("{name}", n)).unwrap_or_default());
+        iv.sign_in.get().unwrap().setHidden(v.user.is_some());
+        set(iv.said.get().unwrap(), &v.said);
     }
 }
 

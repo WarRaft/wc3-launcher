@@ -3,8 +3,8 @@
 Warcraft III 1.26a's launcher: the game's folder chosen and checked, the
 game started by [wc3-run](https://github.com/WarRaft/wc3-run). One window
 in each system's own interface: AppKit on macOS, Win32 on Windows, GTK 4
-on Linux. Later the lobby: the games hosted on the WarRaft site listed,
-joined and hosted (wc3-run's README, "Plan").
+on Linux. And the lobby: the games hosted on the WarRaft site listed,
+joined and hosted.
 
 ## What it does
 
@@ -17,6 +17,30 @@ joined and hosted (wc3-run's README, "Plan").
 - **wc3-run** is looked for: `WC3_RUN`, beside the launcher (they ship
   together), on `PATH`, in the settings folder for wc3 (a developer links
   their build there).
+- **The lobby** (`lobby.rs`): the games of the WarRaft site
+  ([website-rs](https://github.com/WarRaft/website-rs), its host bot
+  [wc3-host](https://github.com/WarRaft/wc3-host)) in a drop-down,
+  asked every 3 seconds on a thread of the lobby's own (the window draws
+  it on a timer, never waits for the site); **Join**: the launcher tells
+  the game on this machine there's a game on the local network (the
+  site's announcement, GAMEINFO, to UDP 6112 from 127.0.0.1, every 2 s,
+  with the port of a TCP listener of its own on 127.0.0.1), starts the
+  game if it didn't already, and when the game joins carries its TCP
+  bytes to the site's bot over a WebSocket (`/api/play`, rustls with
+  ring and webpki's roots) and back. In the game: Local Area Network,
+  the game is there; nothing of the game is changed, any 1.26a game
+  (wc3-run or War3.exe) joins. **Leave** stops it (the game taken out of
+  the list: DECREATEGAME). **Host** (signed in): a map of the site (the
+  posts tagged #map, each its newest file) hosted by the bot and joined;
+  **Start** (or `!start` in the lobby's chat) starts it once everyone has
+  the map. The site: `WARRAFT_URL`, else https://warraft.org.
+  `wc3-launcher join <game>` joins without the window (`WARRAFT_TOKEN`
+  the owner's token), to try it.
+- **Signing in** (`signin.rs`): **Sign in…** registers the launcher
+  with the site as a program (OAuth, PKCE; an address on 127.0.0.1 to
+  come back to), opens the site in the browser, the user allows it there;
+  the token is kept in the settings till it's revoked on the site (its
+  connections, `/files`).
 - **Settings**: `launcher.bni` in the settings folder for wc3
   (`~/Library/Application Support/wc3`, `%APPDATA%\wc3`,
   `$XDG_CONFIG_HOME/wc3`, else `~/.config/wc3`):
@@ -24,6 +48,9 @@ joined and hosted (wc3-run's README, "Plan").
   ```
   [game]
   folder="C:\Games\Warcraft III"
+
+  [site]
+  token="…"
   ```
 
   The value a BNI string as bni-rs writes it (`string::quote`).
@@ -90,6 +117,13 @@ release with them; its notes are GitHub's list of the commits. The script
 waits and says where the release is, or what failed.
 
 ## Tested
+
+- The lobby (macOS, against the site run here): two games of wc3-run
+  on one Mac (the second's UDP on 6113: `WC3RUN_UDP_PORT`, which the
+  launcher follows), each joined by a launcher, the map downloaded from
+  the site's bot, started by the owner's `!start`, both playing it. The
+  window on macOS, Windows 11 and Ubuntu 22.04 (the site's maps listed
+  from warraft.org; TLS by ring on each).
 
 - macOS: the window, the folder checked, Play's command starting the game;
   the .app opened by Finder's `open`, its icon.
