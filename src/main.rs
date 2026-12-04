@@ -119,27 +119,30 @@ pub fn play(exe: &Path) -> Result<(), String> {
     std::process::Command::new(run).arg(exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// The game started for the lobby unless the one started before still
+/// The game started for the lobby, joining its game with no menu as
+/// `name` (wc3-run's `WC3RUN_JOIN`), unless the one started before still
 /// runs.
-pub fn play_once(exe: &Path) -> Result<(), String> {
+pub fn play_once(exe: &Path, name: &str) -> Result<(), String> {
     static GAME: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
     let mut g = GAME.lock().unwrap();
     if g.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
         return Ok(());
     }
     let run = wc3_run().ok_or_else(|| text::t(text::Key::NoWc3Run).to_string())?;
-    *g = Some(std::process::Command::new(run).arg(exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn().map_err(|e| e.to_string())?);
+    *g = Some(std::process::Command::new(run).arg(exe).env("WC3RUN_JOIN", name).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn().map_err(|e| e.to_string())?);
     Ok(())
 }
 
 /// What the lobby starts the game with: the settings' folder's, if it's
-/// the game (else nothing: the player starts theirs).
-pub fn lobby_game() -> impl FnOnce() -> Result<(), String> + Send + 'static {
-    let game = Settings::load().game;
-    move || match game.as_deref().map(check) {
-        Some(Game::Ready(_, exe)) => play_once(&exe),
-        _ => Ok(()),
-    }
+/// the game (`WC3_GAME` instead, to try), and the folder (the map
+/// downloaded there).
+pub fn lobby_game() -> (Option<PathBuf>, impl FnOnce(&str) -> Result<(), String> + Send + 'static) {
+    let game = std::env::var_os("WC3_GAME").map(PathBuf::from).or(Settings::load().game);
+    let dir = game.clone().filter(|g| matches!(check(g), Game::Ready(..)));
+    (dir, move |name: &str| match game.as_deref().map(check) {
+        Some(Game::Ready(_, exe)) => play_once(&exe, name),
+        _ => Err(text::t(text::Key::ChooseFolder).to_string()),
+    })
 }
 
 /// A game of the lobby's list as a line.
@@ -150,6 +153,24 @@ pub fn game_line(g: &lobby::Hosted) -> String {
         _ => text::t(Key::Playing),
     };
     format!("{} — {} ({}/{}, {state})", g.name, g.owner_name, g.taken, g.slots)
+}
+
+/// The joined game's lobby as text: its players, the countdown, the chat's
+/// last lines.
+pub fn room_text(r: &lobby::Room) -> String {
+    use text::Key;
+    let players: Vec<String> = r.members.iter().map(|(n, owner)| if *owner { format!("{n} ★") } else { n.clone() }).collect();
+    let mut out = format!("{}: {}", r.name, players.join(", "));
+    match r.lobby.as_str() {
+        "countdown" => out += &format!("\n{}", text::t(Key::StartsIn).replace("{n}", &r.left.to_string())),
+        "go" => out += &format!("\n{}", text::t(Key::GameStarting)),
+        _ => {}
+    }
+    for line in r.chat.iter().rev().take(6).rev() {
+        out += "\n";
+        out += line;
+    }
+    out
 }
 
 /// The status line for a folder (or none chosen).
@@ -166,19 +187,39 @@ pub fn status(game: Option<&Path>) -> (String, bool) {
 }
 
 fn main() {
-    // `wc3-launcher join <game>`: a site's game joined without the window
-    // (the bridge alone, till Ctrl+C), to try it.
+    // `wc3-launcher join <game> [--start]`: a site's game joined without
+    // the window, as its Join does (`WARRAFT_TOKEN`; the game's folder the
+    // settings', or `WC3_GAME`): the lobby printed as it changes, the game
+    // started after the countdown; `--start` (the owner) starts it.
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("join") {
-        let token = std::env::var("WARRAFT_TOKEN").ok().filter(|t| !t.is_empty());
-        match lobby::join(args.get(2).map(String::as_str).unwrap_or(""), token) {
-            Ok(b) => {
-                println!("joined {}: the game is in Local Area Network", b.id);
-                while b.running() {
-                    std::thread::sleep(std::time::Duration::from_secs(1));
+        let Some(token) = std::env::var("WARRAFT_TOKEN").ok().filter(|t| !t.is_empty()) else {
+            return eprintln!("WARRAFT_TOKEN: the site's token");
+        };
+        let id = args.get(2).cloned().unwrap_or_default();
+        let start = args.iter().any(|a| a == "--start");
+        let l = lobby::Lobby::start(Some(token));
+        let (dir, play) = lobby_game();
+        l.join(&id, dir, play);
+        let (mut last, mut was_in, mut started) = (String::new(), false, false);
+        loop {
+            let v = l.view();
+            let now = format!("{}\n{}", v.said, v.room.as_ref().map(room_text).unwrap_or_default());
+            if now != last {
+                println!("--\n{now}");
+                last = now;
+            }
+            if let Some(r) = &v.room {
+                was_in = true;
+                if start && !started && r.owner && r.lobby == "open" && r.map_ready && r.members.len() >= 2 {
+                    started = true;
+                    l.start_mine();
                 }
             }
-            Err(e) => eprintln!("{e}"),
+            if was_in && v.joined.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
         }
         return;
     }

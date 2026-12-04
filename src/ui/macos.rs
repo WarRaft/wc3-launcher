@@ -4,7 +4,7 @@
 
 use crate::text::{Key, t};
 use crate::lobby::Lobby;
-use crate::{Settings, check, game_line, lobby_game, play, status};
+use crate::{Settings, check, game_line, lobby_game, play, room_text, status};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
@@ -31,6 +31,9 @@ struct Ivars {
     user: OnceCell<Retained<NSTextField>>,
     sign_in: OnceCell<Retained<NSButton>>,
     said: OnceCell<Retained<NSTextField>>,
+    room: OnceCell<Retained<NSTextField>>,
+    chat: OnceCell<Retained<NSTextField>>,
+    say: OnceCell<Retained<NSButton>>,
     /// The lobby's view last drawn, and the ids its lists show.
     drawn: Cell<u64>,
     game_ids: RefCell<Vec<String>>,
@@ -109,7 +112,8 @@ define_class!(
             }
             let i = iv.games.get().unwrap().indexOfSelectedItem();
             if let Some(id) = usize::try_from(i).ok().and_then(|i| iv.game_ids.borrow().get(i).cloned()) {
-                lobby.join(&id, lobby_game());
+                let (dir, play) = lobby_game();
+                lobby.join(&id, dir, play);
             }
         }
 
@@ -118,13 +122,21 @@ define_class!(
             let iv = self.ivars();
             let i = iv.maps.get().unwrap().indexOfSelectedItem();
             if let Some(file) = usize::try_from(i).ok().and_then(|i| iv.map_files.borrow().get(i).cloned()) {
-                iv.lobby.get().unwrap().host(&file, lobby_game());
+                let (dir, play) = lobby_game();
+                iv.lobby.get().unwrap().host(&file, dir, play);
             }
         }
 
         #[unsafe(method(start:))]
         fn start(&self, _: Option<&AnyObject>) {
             self.ivars().lobby.get().unwrap().start_mine();
+        }
+
+        #[unsafe(method(say:))]
+        fn say(&self, _: Option<&AnyObject>) {
+            let chat = self.ivars().chat.get().unwrap();
+            self.ivars().lobby.get().unwrap().say_in_lobby(&chat.stringValue().to_string());
+            chat.setStringValue(&NSString::from_str(""));
         }
 
         #[unsafe(method(signIn:))]
@@ -157,7 +169,9 @@ impl Launcher {
     /// The window: the folder's row, the status, Play.
     fn build(&self) {
         let mtm = self.mtm();
-        let (w, h) = (560.0, 330.0);
+        let (w, h) = (560.0, 520.0);
+        // The lobby's rows over the joined game's (its players, chat).
+        let d = 190.0;
         // SAFETY: not released when closed (set below).
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -188,27 +202,36 @@ impl Launcher {
         // The lobby, under the game's rows.
         let button = |k: Key, action| unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(t(k)), Some(self), Some(action), mtm) };
         let games_label = NSTextField::labelWithString(&NSString::from_str(t(Key::Games)), mtm);
-        games_label.setFrame(rect(20.0, 150.0, w - 40.0, 20.0));
-        let games = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(18.0, 118.0, w - 160.0, 28.0), false);
+        games_label.setFrame(rect(20.0, d + 150.0, w - 40.0, 20.0));
+        let games = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(18.0, d + 118.0, w - 160.0, 28.0), false);
         let join = button(Key::Join, sel!(join:));
-        join.setFrame(rect(w - 125.0, 116.0, 110.0, 30.0));
-        let maps = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(18.0, 84.0, w - 270.0, 28.0), false);
+        join.setFrame(rect(w - 125.0, d + 116.0, 110.0, 30.0));
+        let maps = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(18.0, d + 84.0, w - 270.0, 28.0), false);
         let host = button(Key::Host, sel!(host:));
-        host.setFrame(rect(w - 245.0, 82.0, 110.0, 30.0));
+        host.setFrame(rect(w - 245.0, d + 82.0, 110.0, 30.0));
         let start = button(Key::Start, sel!(start:));
-        start.setFrame(rect(w - 125.0, 82.0, 110.0, 30.0));
+        start.setFrame(rect(w - 125.0, d + 82.0, 110.0, 30.0));
         let user = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-        user.setFrame(rect(20.0, 186.0, w - 160.0, 20.0));
+        user.setFrame(rect(20.0, d + 186.0, w - 160.0, 20.0));
         let sign_in = button(Key::SignIn, sel!(signIn:));
-        sign_in.setFrame(rect(w - 125.0, 180.0, 110.0, 30.0));
+        sign_in.setFrame(rect(w - 125.0, d + 180.0, 110.0, 30.0));
         let said = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
-        said.setFrame(rect(20.0, 12.0, w - 40.0, 62.0));
+        said.setFrame(rect(20.0, d + 12.0, w - 40.0, 62.0));
         status.setFrame(rect(20.0, h - 96.0, w - 160.0, 40.0));
         play.setFrame(rect(w - 125.0, h - 90.0, 110.0, 30.0));
         let sep = objc2_app_kit::NSBox::new(mtm);
         sep.setBoxType(objc2_app_kit::NSBoxType::Separator);
-        sep.setFrame(rect(20.0, 222.0, w - 40.0, 1.0));
-        let views: [&objc2_app_kit::NSView; 15] = [&label, &path, &choose, &status, &play, &sep, &user, &sign_in, &games_label, &games, &join, &maps, &host, &start, &said];
+        sep.setFrame(rect(20.0, d + 222.0, w - 40.0, 1.0));
+        let room = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+        room.setFrame(rect(20.0, 50.0, w - 40.0, 140.0));
+        room.setSelectable(true);
+        let chat = NSTextField::new(mtm);
+        chat.setFrame(rect(20.0, 16.0, w - 160.0, 24.0));
+        unsafe { chat.setTarget(Some(self)) };
+        unsafe { chat.setAction(Some(sel!(say:))) };
+        let say = button(Key::Say, sel!(say:));
+        say.setFrame(rect(w - 125.0, 12.0, 110.0, 30.0));
+        let views: [&objc2_app_kit::NSView; 18] = [&label, &path, &choose, &status, &play, &sep, &user, &sign_in, &games_label, &games, &join, &maps, &host, &start, &said, &room, &chat, &say];
         for v in views {
             view.addSubview(v);
         }
@@ -219,6 +242,7 @@ impl Launcher {
         let iv = self.ivars();
         let _ = (iv.window.set(window), iv.path.set(path), iv.status.set(status), iv.play.set(play));
         let _ = (iv.games.set(games), iv.maps.set(maps), iv.join.set(join), iv.host.set(host), iv.start.set(start), iv.user.set(user), iv.sign_in.set(sign_in), iv.said.set(said));
+        let _ = (iv.room.set(room), iv.chat.set(chat), iv.say.set(say));
         let _ = iv.lobby.set(Lobby::start(iv.settings.borrow().token.clone()));
         self.show();
         self.draw_lobby();
@@ -282,8 +306,12 @@ impl Launcher {
         join.setTitle(&NSString::from_str(t(if v.joined.is_some() { Key::Leave } else { Key::Join })));
         join.setEnabled(v.joined.is_some() || !v.games.is_empty());
         iv.host.get().unwrap().setEnabled(v.user.is_some() && v.mine.is_none() && !v.maps.is_empty());
-        let mine_waits = v.mine.as_ref().is_some_and(|m| v.games.iter().any(|g| &g.id == m && g.state == "lobby"));
+        let mine_waits = v.room.as_ref().is_some_and(|r| r.owner && r.lobby == "open");
         iv.start.get().unwrap().setEnabled(mine_waits);
+        set(iv.room.get().unwrap(), &v.room.as_ref().map(room_text).unwrap_or_default());
+        let open = v.room.as_ref().is_some_and(|r| r.lobby == "open");
+        iv.chat.get().unwrap().setEnabled(open);
+        iv.say.get().unwrap().setEnabled(open);
         set(iv.user.get().unwrap(), &v.user.as_deref().map(|n| t(Key::SignedInAs).replace("{name}", n)).unwrap_or_default());
         iv.sign_in.get().unwrap().setHidden(v.user.is_some());
         set(iv.said.get().unwrap(), &v.said);

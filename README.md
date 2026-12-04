@@ -21,21 +21,26 @@ joined and hosted.
   ([website-rs](https://github.com/WarRaft/website-rs), its host bot
   [wc3-host](https://github.com/WarRaft/wc3-host)) in a drop-down,
   asked every 3 seconds on a thread of the lobby's own (the window draws
-  it on a timer, never waits for the site); **Join**: the launcher tells
-  the game on this machine there's a game on the local network (the
-  site's announcement, GAMEINFO, to UDP 6112 from 127.0.0.1, every 2 s,
-  with the port of a TCP listener of its own on 127.0.0.1), starts the
-  game if it didn't already, and when the game joins carries its TCP
-  bytes to the site's bot over a WebSocket (`/api/play`, rustls with
-  ring and webpki's roots) and back. In the game: Local Area Network,
-  the game is there; nothing of the game is changed, any 1.26a game
-  (wc3-run or War3.exe) joins. **Leave** stops it (the game taken out of
-  the list: DECREATEGAME). **Host** (signed in): a map of the site (the
-  posts tagged #map, each its newest file) hosted by the bot and joined;
-  **Start** (or `!start` in the lobby's chat) starts it once everyone has
-  the map. The site: `WARRAFT_URL`, else https://warraft.org.
-  `wc3-launcher join <game>` joins without the window (`WARRAFT_TOKEN`
-  the owner's token), to try it.
+  it on a timer, never waits for the site). A game's lobby is the site's
+  and the launcher's, not the game's: **Join** (signed in) puts the
+  player in it and downloads its map into the game's `Maps\Download`
+  (the name the bot gives it there); the window shows its players (the
+  owner ★), its chat (**Say**) and, once the owner's **Start** began it,
+  its countdown, the lobby asked twice a second. When the countdown ends
+  the launcher starts the game (wc3-run with `WC3RUN_JOIN`, the player's
+  name in the game: from the main menu, with no menu shown, straight to
+  the loading), tells it there's a game on the local network (the site's
+  announcement, GAMEINFO, to UDP 6112 from 127.0.0.1, every 2 s, with the
+  port of a TCP listener of its own on 127.0.0.1), and carries its TCP
+  bytes to the site's bot over a WebSocket (`/api/play`, rustls with ring
+  and webpki's roots) and back; the bot starts the game once everyone's
+  in. **Leave** leaves the lobby (or the game: the game taken out of the
+  list, DECREATEGAME). **Host** (signed in): a map of the site (the posts
+  tagged #map, each its newest file) hosted by the bot and joined. The
+  site: `WARRAFT_URL`, else https://warraft.org. `wc3-launcher join
+  <game> [--start]` joins without the window (`WARRAFT_TOKEN`; the game's
+  folder the settings' or `WC3_GAME`), the lobby printed as it changes;
+  `--start`, the owner's, starts it once two are in with the map: to try it.
 - **Signing in** (`signin.rs`): **Sign in…** registers the launcher
   with the site as a program (OAuth, PKCE; an address on 127.0.0.1 to
   come back to), opens the site in the browser, the user allows it there;
@@ -118,6 +123,10 @@ waits and says where the release is, or what failed.
 
 ## Tested
 
+- The lobby in the launcher (macOS, against the site run here): two
+  `wc3-launcher join` (two users, one game folder, the second's UDP on
+  6113), the map downloaded, the chat, the owner's countdown 5…1, both
+  games started with no menu and playing.
 - The lobby (macOS, against the site run here): two games of wc3-run
   on one Mac (the second's UDP on 6113: `WC3RUN_UDP_PORT`, which the
   launcher follows), each joined by a launcher, the map downloaded from

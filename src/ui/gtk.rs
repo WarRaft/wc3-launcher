@@ -5,7 +5,7 @@
 
 use crate::text::{Key, t};
 use crate::lobby::Lobby;
-use crate::{Settings, check, game_line, lobby_game, play, status};
+use crate::{Settings, check, game_line, lobby_game, play, room_text, status};
 use gtk4 as gtk;
 use gtk::prelude::*;
 use std::cell::RefCell;
@@ -25,6 +25,9 @@ struct Ui {
     user: gtk::Label,
     sign_in: gtk::Button,
     said: gtk::Label,
+    room: gtk::Label,
+    chat: gtk::Entry,
+    say: gtk::Button,
     drawn: std::cell::Cell<u64>,
     game_ids: RefCell<Vec<String>>,
     map_files: RefCell<Vec<String>>,
@@ -65,7 +68,11 @@ impl Ui {
             fill(&self.maps, &v.maps.iter().map(|m| format!("{} ({})", m.title, m.name)).collect::<Vec<_>>(), chosen(&self.maps));
             *self.map_files.borrow_mut() = files;
         }
-        let mine_waits = v.mine.as_ref().is_some_and(|m| v.games.iter().any(|g| &g.id == m && g.state == "lobby"));
+        let mine_waits = v.room.as_ref().is_some_and(|r| r.owner && r.lobby == "open");
+        let open = v.room.as_ref().is_some_and(|r| r.lobby == "open");
+        self.room.set_text(&v.room.as_ref().map(room_text).unwrap_or_default());
+        self.chat.set_sensitive(open);
+        self.say.set_sensitive(open);
         self.join.set_label(t(if v.joined.is_some() { Key::Leave } else { Key::Join }));
         self.join.set_sensitive(v.joined.is_some() || !v.games.is_empty());
         self.host.set_sensitive(v.user.is_some() && v.mine.is_none() && !v.maps.is_empty());
@@ -124,6 +131,13 @@ fn build(app: &gtk::Application) {
     grid.attach(&host_row, 0, 7, 2, 1);
     grid.attach(&start, 2, 7, 1, 1);
     grid.attach(&said, 0, 8, 3, 1);
+    // The joined game's lobby: its players and chat.
+    let room = gtk::Label::builder().xalign(0.0).yalign(0.0).wrap(true).selectable(true).height_request(130).build();
+    let chat = gtk::Entry::builder().hexpand(true).build();
+    let say = gtk::Button::with_label(t(Key::Say));
+    grid.attach(&room, 0, 9, 3, 1);
+    grid.attach(&chat, 0, 10, 2, 1);
+    grid.attach(&say, 2, 10, 1, 1);
     window.set_child(Some(&grid));
     window.set_default_widget(Some(&play_button));
 
@@ -143,6 +157,9 @@ fn build(app: &gtk::Application) {
         user,
         sign_in: sign_in.clone(),
         said,
+        room,
+        chat: chat.clone(),
+        say: say.clone(),
         drawn: Default::default(),
         game_ids: Default::default(),
         map_files: Default::default(),
@@ -160,19 +177,29 @@ fn build(app: &gtk::Application) {
             return u.lobby.leave();
         }
         if let Some(id) = chosen(&u.games).and_then(|i| u.game_ids.borrow().get(i).cloned()) {
-            u.lobby.join(&id, lobby_game());
+            let (dir, play) = lobby_game();
+            u.lobby.join(&id, dir, play);
         }
     });
     let u = ui.clone();
     host.connect_clicked(move |_| {
         if let Some(file) = chosen(&u.maps).and_then(|i| u.map_files.borrow().get(i).cloned()) {
-            u.lobby.host(&file, lobby_game());
+            let (dir, play) = lobby_game();
+            u.lobby.host(&file, dir, play);
         }
     });
     let u = ui.clone();
     start.connect_clicked(move |_| u.lobby.start_mine());
     let u = ui.clone();
     sign_in.connect_clicked(move |_| u.lobby.sign_in());
+    let u = ui.clone();
+    let send = move || {
+        u.lobby.say_in_lobby(&u.chat.text());
+        u.chat.set_text("");
+    };
+    let s2 = send.clone();
+    say.connect_clicked(move |_| s2());
+    chat.connect_activate(move |_| send());
 
     let (u, w) = (ui.clone(), window.clone());
     choose.connect_clicked(move |_| {

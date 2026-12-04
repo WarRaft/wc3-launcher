@@ -1,10 +1,13 @@
 //! The lobby: the games hosted on the WarRaft site (its host bot) listed,
-//! hosted and joined. Joining, the launcher is the game's way to the site:
-//! it tells the game on this machine there's a game on the local network
-//! (the site's game announcement to UDP 6112, from 127.0.0.1), and when
-//! the game connects to it (TCP, on this machine) carries its bytes to
-//! the site's bot over a WebSocket and back. The game's own Local Area
-//! Network screen shows it; nothing of the game is changed.
+//! hosted and joined. The lobby of a game is the site's and the
+//! launcher's, not the game's: its players, its chat, its countdown (the
+//! owner's Start) are here, and the map is downloaded beforehand. When the
+//! countdown ends the launcher starts the game, which joins with no menu
+//! (wc3-run's `WC3RUN_JOIN`: from the main menu straight to the loading).
+//! The launcher is the game's way to the site: it tells the game on this
+//! machine there's a game on the local network (the site's announcement to
+//! UDP 6112, from 127.0.0.1), and when the game connects to it (TCP, on
+//! this machine) carries its bytes to the site's bot over a WebSocket.
 
 use serde_json::Value;
 use std::sync::Arc;
@@ -102,9 +105,88 @@ pub fn host(token: &str, file: &str, name: &str) -> Result<Hosted, String> {
     Ok(Hosted::of(&answer(r)?))
 }
 
-/// The owner's start.
-pub fn start(token: &str, id: &str) -> Result<(), String> {
-    answer(agent().post(format!("{}/api/games/{id}/start", site())).header("Authorization", &format!("Bearer {token}")).send_empty()).map(|_| ())
+/// A player's act in a game's lobby: `join` (their name in the game), `leave`,
+/// `start` (the owner's: the countdown), `say` (`body`: `{text}`).
+pub fn act(token: &str, id: &str, what: &str, body: Option<Value>) -> Result<Value, String> {
+    let r = agent().post(format!("{}/api/games/{id}/{what}", site())).header("Authorization", &format!("Bearer {token}"));
+    answer(match body {
+        Some(b) => r.header("Content-Type", "application/json").send(b.to_string()),
+        None => r.send_empty(),
+    })
+}
+
+/// A game's lobby as the launcher shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Room {
+    pub id: String,
+    pub name: String,
+    /// The players (their names in the game), the owner's flag.
+    pub members: Vec<(String, bool)>,
+    /// The chat's lines, `who: text` (the site's own words without `who`).
+    pub chat: Vec<String>,
+    /// open, countdown, go.
+    pub lobby: String,
+    /// The countdown's seconds left.
+    pub left: u64,
+    /// This player's name in the game.
+    pub you: String,
+    pub owner: bool,
+    /// The map is in the game's folder.
+    pub map_ready: bool,
+}
+
+fn room_of(v: &Value, map_ready: bool) -> Room {
+    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    let you = s("you");
+    let members: Vec<(String, bool)> = v["members"].as_array().into_iter().flatten().map(|m| (m["name"].as_str().unwrap_or("").to_string(), m["owner"].as_bool().unwrap_or(false))).collect();
+    Room {
+        id: s("id"),
+        name: s("name"),
+        owner: members.iter().any(|(n, o)| *o && *n == you),
+        chat: v["chat"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| match c["name"].as_str().unwrap_or("") {
+                "" => c["text"].as_str().unwrap_or("").to_string(),
+                who => format!("{who}: {}", c["text"].as_str().unwrap_or("")),
+            })
+            .collect(),
+        members,
+        lobby: s("lobby"),
+        left: v["left"].as_u64().unwrap_or(0),
+        you,
+        map_ready,
+    }
+}
+
+/// The site's file `file` (a map) put in the game's `Maps\Download` as
+/// `name` (what the bot says the game has it as).
+fn download_map(game_dir: &std::path::Path, file: &str, name: &str) -> Result<(), String> {
+    let dir = game_dir.join("Maps").join("Download");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut r = agent().get(format!("{}/files/{file}", site())).call().map_err(|e| e.to_string())?;
+    if r.status().as_u16() != 200 {
+        return Err(format!("the map: HTTP {}", r.status().as_u16()));
+    }
+    let bytes = r.body_mut().with_config().limit(512 << 20).read_to_vec().map_err(|e| e.to_string())?;
+    let to = dir.join(name.replace(['\\', '/'], "_"));
+    let tmp = to.with_extension("part");
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &to).map_err(|e| e.to_string())
+}
+
+/// A game as the site gives it to `token`'s player, or none: it's gone.
+fn game(id: &str, token: Option<&str>) -> Result<Option<Value>, String> {
+    let mut r = agent().get(format!("{}/api/games/{id}", site()));
+    if let Some(t) = token {
+        r = r.header("Authorization", &format!("Bearer {t}"));
+    }
+    let r = r.call().map_err(|e| e.to_string())?;
+    if r.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    answer(Ok(r)).map(Some)
 }
 
 /// A game's announcement as the site gives it (its port 0), or none: the
@@ -123,7 +205,6 @@ fn gameinfo(id: &str) -> Result<Option<Vec<u8>>, String> {
 /// A game being joined: announced to the game here and carried to the
 /// site, till [`Bridge::stop`] or the game's end.
 pub struct Bridge {
-    pub id: String,
     stop: Arc<AtomicBool>,
 }
 
@@ -161,7 +242,7 @@ pub fn join(id: &str, token: Option<String>) -> Result<Bridge, String> {
             rt.block_on(carry(id2, token, listener, port, first, stop2));
         })
         .map_err(|e| e.to_string())?;
-    Ok(Bridge { id: id.to_string(), stop })
+    Ok(Bridge { stop })
 }
 
 /// The announcement with this machine's port in it (its last two bytes).
@@ -311,6 +392,8 @@ pub struct View {
     /// The game joined, and the one hosted (its id).
     pub joined: Option<String>,
     pub mine: Option<String>,
+    /// The joined game's lobby.
+    pub room: Option<Room>,
     pub version: u64,
 }
 
@@ -419,36 +502,112 @@ impl Lobby {
         });
     }
 
-    /// Joins `id`: the game started too (`start_game`, if it isn't), told
-    /// of the game in Local Area Network.
-    pub fn join(&self, id: &str, start_game: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    /// Joins `id`'s lobby: the map downloaded to the game's folder
+    /// (`game_dir`), the lobby kept up to date (twice a second); when its
+    /// countdown ends, the game is started with `play` (this player's name
+    /// in the game given: the game joins with no menu) and carried to the
+    /// site.
+    pub fn join(&self, id: &str, game_dir: Option<std::path::PathBuf>, play: impl FnOnce(&str) -> Result<(), String> + Send + 'static) {
         use crate::text::{Key, t};
+        let Some(token) = self.0.lock().expect("the lobby").token.clone() else {
+            return self.say(t(Key::SignInFirst));
+        };
         let id = id.to_string();
         self.task(move |me| {
-            let token = me.0.lock().expect("the lobby").token.clone();
             me.change(|i| {
                 i.bridge = None;
                 i.view.joined = None;
+                i.view.room = None;
             });
-            match join(&id, token) {
-                Ok(b) => {
-                    let said = match start_game() {
-                        Ok(()) => t(Key::Joined).to_string(),
-                        Err(e) => e,
-                    };
-                    me.change(|i| {
-                        i.bridge = Some(b);
-                        i.view.joined = Some(id);
-                        i.view.said = said;
-                    });
+            let you = match act(&token, &id, "join", None) {
+                Ok(v) => v["you"].as_str().unwrap_or("").to_string(),
+                Err(e) => return me.say(e),
+            };
+            me.change(|i| {
+                i.view.joined = Some(id.clone());
+                i.view.said = t(Key::Joined).into();
+            });
+            let me = me.clone();
+            std::thread::spawn(move || me.room(id, token, you, game_dir, play));
+        });
+    }
+
+    /// The lobby joined, till it's left or the game's over.
+    fn room(&self, id: String, token: String, you: String, game_dir: Option<std::path::PathBuf>, play: impl FnOnce(&str) -> Result<(), String>) {
+        use crate::text::{Key, t};
+        let here = |me: &Lobby| me.0.lock().expect("the lobby").view.joined.as_deref() == Some(id.as_str());
+        let mut map_ready = false;
+        let mut tried_map = false;
+        let mut play = Some(play);
+        while here(self) {
+            let v = match game(&id, Some(&token)) {
+                Ok(Some(v)) => v,
+                Ok(None) => break,
+                Err(_) => {
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
                 }
-                Err(e) => me.say(e),
+            };
+            if !tried_map {
+                tried_map = true;
+                if let (Some(dir), Some(file), Some(name)) = (&game_dir, v["file"].as_str(), v["map"].as_str()) {
+                    self.say(t(Key::MapDownloading));
+                    match download_map(dir, file, name) {
+                        Ok(()) => {
+                            map_ready = true;
+                            self.say(t(Key::Joined));
+                        }
+                        Err(e) => self.say(e),
+                    }
+                }
+            }
+            let room = room_of(&v, map_ready);
+            // Out of the lobby (dropped by the site) before it started.
+            if room.lobby == "open" && !room.members.iter().any(|(n, _)| *n == you) {
+                break;
+            }
+            let go = room.lobby == "go";
+            self.change(|i| {
+                if i.view.room.as_ref() != Some(&room) {
+                    i.view.room = Some(room);
+                }
+            });
+            if go {
+                if let Some(play) = play.take() {
+                    match join(&id, Some(token.clone())) {
+                        Ok(b) => {
+                            let said = match play(&you) {
+                                Ok(()) => t(Key::GameStarting).to_string(),
+                                Err(e) => e,
+                            };
+                            self.change(|i| {
+                                i.bridge = Some(b);
+                                i.view.said = said;
+                            });
+                        }
+                        Err(e) => self.say(e),
+                    }
+                }
+                // Playing: the bridge's end is the game's.
+                if self.0.lock().expect("the lobby").bridge.as_ref().is_some_and(|b| !b.running()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        self.change(|i| {
+            if i.view.joined.as_deref() == Some(id.as_str()) {
+                i.view.joined = None;
+                i.view.room = None;
+                i.bridge = None;
             }
         });
     }
 
-    /// Hosts the site's map `file` and joins it.
-    pub fn host(&self, file: &str, start_game: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    /// Hosts the site's map `file` and joins its lobby.
+    pub fn host(&self, file: &str, game_dir: Option<std::path::PathBuf>, play: impl FnOnce(&str) -> Result<(), String> + Send + 'static) {
         use crate::text::Key;
         let Some(token) = self.0.lock().expect("the lobby").token.clone() else {
             return self.say(crate::text::t(Key::SignInFirst));
@@ -467,32 +626,49 @@ impl Lobby {
                     while me2.0.lock().expect("the lobby").busy {
                         std::thread::sleep(Duration::from_millis(50));
                     }
-                    me2.join(&g.id, start_game);
+                    me2.join(&g.id, game_dir, play);
                 });
             }
             Err(e) => me.say(e),
         });
     }
 
-    /// The owner's start of the game they host.
+    /// The owner's start of the game they host: the lobby's countdown.
     pub fn start_mine(&self) {
-        let (token, mine) = {
+        self.lobby_act("start", None);
+    }
+
+    /// Says `text` in the lobby.
+    pub fn say_in_lobby(&self, text: &str) {
+        let text = text.trim();
+        if !text.is_empty() {
+            self.lobby_act("say", Some(serde_json::json!({ "text": text })));
+        }
+    }
+
+    fn lobby_act(&self, what: &'static str, body: Option<Value>) {
+        let (token, joined) = {
             let i = self.0.lock().expect("the lobby");
-            (i.token.clone(), i.view.mine.clone())
+            (i.token.clone(), i.view.joined.clone())
         };
-        let (Some(token), Some(id)) = (token, mine) else { return };
-        self.task(move |me| {
-            if let Err(e) = start(&token, &id) {
-                me.say(e);
+        let (Some(token), Some(id)) = (token, joined) else { return };
+        std::thread::spawn({
+            let me = self.clone();
+            move || {
+                if let Err(e) = act(&token, &id, what, body) {
+                    me.say(e);
+                }
             }
         });
     }
 
-    /// Leaves the game joined (its bridge stopped).
+    /// Leaves the game joined (its lobby, its bridge stopped).
     pub fn leave(&self) {
+        self.lobby_act("leave", None);
         self.change(|i| {
             i.bridge = None;
             i.view.joined = None;
+            i.view.room = None;
         });
     }
 }

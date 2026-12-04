@@ -5,7 +5,7 @@
 
 use crate::text::{Key, t};
 use crate::lobby::Lobby;
-use crate::{Settings, check, game_line, lobby_game, play, status};
+use crate::{Settings, check, game_line, lobby_game, play, room_text, status};
 use std::cell::RefCell;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, GetSysColorBrush, COLOR_WINDOW, HFONT};
@@ -24,6 +24,7 @@ const JOIN: usize = 3;
 const HOST: usize = 4;
 const START: usize = 5;
 const SIGN_IN: usize = 6;
+const SAY: usize = 7;
 /// `SS_ETCHEDHORZ`: a line.
 const ETCHED_LINE: u32 = 0x10;
 /// `SS_PATHELLIPSIS`: a path shortened in its middle.
@@ -43,6 +44,9 @@ struct Ui {
     user: HWND,
     sign_in: HWND,
     said: HWND,
+    room: HWND,
+    chat: HWND,
+    say: HWND,
     drawn: u64,
     game_ids: Vec<String>,
     map_files: Vec<String>,
@@ -87,7 +91,10 @@ fn draw_lobby(ui: &mut Ui) {
         fill(ui.maps, &v.maps.iter().map(|m| format!("{} ({})", m.title, m.name)).collect::<Vec<_>>(), chosen(ui.maps));
         ui.map_files = files;
     }
-    let mine_waits = v.mine.as_ref().is_some_and(|m| v.games.iter().any(|g| &g.id == m && g.state == "lobby"));
+    let mine_waits = v.room.as_ref().is_some_and(|r| r.owner && r.lobby == "open");
+    let open = v.room.as_ref().is_some_and(|r| r.lobby == "open");
+    // Win32's static text wants CR LF.
+    set_text(ui.room, &v.room.as_ref().map(room_text).unwrap_or_default().replace('\n', "\r\n"));
     set_text(ui.join, t(if v.joined.is_some() { Key::Leave } else { Key::Join }));
     set_text(ui.user, &v.user.as_deref().map(|n| t(Key::SignedInAs).replace("{name}", n)).unwrap_or_default());
     set_text(ui.said, &v.said);
@@ -96,6 +103,8 @@ fn draw_lobby(ui: &mut Ui) {
         let _ = EnableWindow(ui.join, v.joined.is_some() || !ui.game_ids.is_empty());
         let _ = EnableWindow(ui.host, v.user.is_some() && v.mine.is_none() && !ui.map_files.is_empty());
         let _ = EnableWindow(ui.start, mine_waits);
+        let _ = EnableWindow(ui.chat, open);
+        let _ = EnableWindow(ui.say, open);
         let _ = ShowWindow(ui.sign_in, if v.user.is_some() { SW_HIDE } else { SW_SHOW });
     }
 }
@@ -159,17 +168,26 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                         return ui.lobby.leave();
                     }
                     if let Some(id) = chosen(ui.games).and_then(|i| ui.game_ids.get(i)) {
-                        ui.lobby.join(id, lobby_game());
+                        let (dir, play) = lobby_game();
+                        ui.lobby.join(id, dir, play);
                     }
                 }),
                 HOST => UI.with_borrow(|ui| {
                     let ui = ui.as_ref().unwrap();
                     if let Some(file) = chosen(ui.maps).and_then(|i| ui.map_files.get(i)) {
-                        ui.lobby.host(file, lobby_game());
+                        let (dir, play) = lobby_game();
+                        ui.lobby.host(file, dir, play);
                     }
                 }),
                 START => UI.with_borrow(|ui| ui.as_ref().unwrap().lobby.start_mine()),
                 SIGN_IN => UI.with_borrow(|ui| ui.as_ref().unwrap().lobby.sign_in()),
+                SAY => UI.with_borrow(|ui| {
+                    let ui = ui.as_ref().unwrap();
+                    let mut buf = [0u16; 512];
+                    let n = unsafe { GetWindowTextW(ui.chat, &mut buf) } as usize;
+                    ui.lobby.say_in_lobby(&String::from_utf16_lossy(&buf[..n]));
+                    set_text(ui.chat, "");
+                }),
                 PLAY => UI.with_borrow(|ui| {
                     let ui = ui.as_ref().unwrap();
                     if let Some(crate::Game::Ready(_, exe)) = ui.settings.game.as_deref().map(check) {
@@ -251,7 +269,7 @@ pub fn run() {
         let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, &HSTRING::from(t(Key::Title)), style, CW_USEDEFAULT, CW_USEDEFAULT, 0, 0, None, None, Some(instance.into()), None).unwrap();
         // Sized for the screen's DPI, centred on it.
         let scale = GetDpiForWindow(hwnd) as f64 / 96.0;
-        let (w, h) = (560, 320);
+        let (w, h) = (560, 500);
         let mut r = RECT { left: 0, top: 0, right: (w as f64 * scale) as i32, bottom: (h as f64 * scale) as i32 };
         let _ = AdjustWindowRect(&mut r, style, false);
         let (ow, oh) = (r.right - r.left, r.bottom - r.top);
@@ -283,12 +301,16 @@ pub fn run() {
         let maps = child(hwnd, cb, "", list, 0, (20, 220, w - 270, 240), scale, font);
         let host = child(hwnd, bt, t(Key::Host), push, HOST, (w - 245, 218, 110, 30), scale, font);
         let start = child(hwnd, bt, t(Key::Start), push, START, (w - 125, 218, 110, 30), scale, font);
-        let said = child(hwnd, st, "", 0, 0, (20, 258, w - 40, 52), scale, font);
+        let said = child(hwnd, st, "", 0, 0, (20, 258, w - 40, 44), scale, font);
+        // The joined game's lobby: its players and chat.
+        let room = child(hwnd, st, "", 0, 0, (20, 306, w - 40, 144), scale, font);
+        let chat = child(hwnd, w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32, 0, (20, 462, w - 160, 24), scale, font);
+        let say = child(hwnd, bt, t(Key::Say), push, SAY, (w - 125, 459, 110, 30), scale, font);
 
         UI.with_borrow_mut(|ui| {
             let settings = Settings::load();
             let lobby = Lobby::start(settings.token.clone());
-            let mut u = Ui { path, status, play, settings, lobby, games, maps, join, host, start, user, sign_in, said, drawn: 0, game_ids: vec![], map_files: vec![] };
+            let mut u = Ui { path, status, play, settings, lobby, games, maps, join, host, start, user, sign_in, said, room, chat, say, drawn: 0, game_ids: vec![], map_files: vec![] };
             show(&u);
             draw_lobby(&mut u);
             *ui = Some(u);
