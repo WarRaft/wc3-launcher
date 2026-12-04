@@ -38,17 +38,17 @@ jobs:
         working-directory: wc3-launcher
     steps:
       # Side by side as in the developer's folder (the crates by path).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { path: wc3-launcher }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { repository: WarRaft/wc3-run, path: wc3-run }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { repository: WarRaft/parser-rs, path: parser-rs }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { repository: WarRaft/bni-rs, path: bni-rs }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { repository: WarRaft/blp-rs, path: blp-rs }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { repository: WarRaft/w3g-rs, path: w3g-rs }
       - run: brew install librsvg
         if: runner.os == 'macOS'
@@ -62,7 +62,7 @@ jobs:
         working-directory: wc3-run
       - run: ${{ matrix.make }}
         env: { V: "${{ github.ref_name }}" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.runner }}-${{ matrix.windows }}
           path: wc3-launcher/${{ matrix.file }}
@@ -73,7 +73,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { path: files, merge-multiple: true }
       - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }
