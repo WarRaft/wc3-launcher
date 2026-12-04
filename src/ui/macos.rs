@@ -41,10 +41,6 @@ struct Ivars {
     /// The game asked for, started by a timer of its own (the lobby's
     /// keeps going while the game runs).
     asked: RefCell<Option<crate::game::Asked>>,
-    /// Over the game till its map loads (a game of the lobby's): its
-    /// menu and joining unseen, unheard.
-    cover: RefCell<Option<Retained<objc2_app_kit::NSView>>>,
-    covered_at: Cell<Option<std::time::Instant>>,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
@@ -143,7 +139,8 @@ define_class!(
 
         /// The game in the window: the window the game's size (4:3, three
         /// quarters of the screen's height), the lobby's views gone, a view
-        /// for the game (a layer for views over it later).
+        /// for the game (a layer for views over it later). A lobby's game
+        /// is black and silent till its loading screen (wc3-run's own).
         #[unsafe(method(startGame:))]
         fn start_game(&self, _: Option<&AnyObject>) {
             let Some(a) = self.ivars().asked.borrow_mut().take() else { return };
@@ -160,52 +157,8 @@ define_class!(
             content.addSubview(&view);
             window.setContentView(Some(&content));
             window.makeKeyAndOrderFront(None);
-            if a.env.iter().any(|(k, _)| *k == "WC3RUN_JOIN") {
-                // A lobby's game: covered (and muted) till the bot says
-                // the map loads; at most a minute.
-                let cover = objc2_app_kit::NSView::initWithFrame(objc2_app_kit::NSView::alloc(mtm), rect(0.0, 0.0, w, h));
-                cover.setWantsLayer(true);
-                if let Some(layer) = cover.layer() {
-                    let black = objc2_app_kit::NSColor::blackColor();
-                    layer.setBackgroundColor(Some(&black.CGColor()));
-                }
-                let label = NSTextField::labelWithString(&NSString::from_str(t(Key::GameStarting)), mtm);
-                label.setTextColor(Some(&objc2_app_kit::NSColor::whiteColor()));
-                label.setAlignment(objc2_app_kit::NSTextAlignment::Center);
-                label.setFrame(rect(0.0, h / 2.0 - 12.0, w, 24.0));
-                cover.addSubview(&label);
-                content.addSubview(&cover);
-                *self.ivars().cover.borrow_mut() = Some(cover);
-                wc3_run::win::host::set_muted(true);
-                // SAFETY: the target outlives the timer (the application's delegate).
-                unsafe {
-                    let _ = NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(0.1, self, sel!(uncover:), None, true);
-                }
-                self.ivars().covered_at.set(Some(std::time::Instant::now()));
-            }
             let ptr = Retained::into_raw(view) as *mut std::ffi::c_void;
             crate::game::run(a, ptr);
-        }
-
-        /// The cover taken off the game once its map loads.
-        #[unsafe(method(uncover:))]
-        fn uncover(&self, timer: Option<&AnyObject>) {
-            // The loading screen on the screen (wc3-run's: made, two frames
-            // since); two minutes at most (the bot waits a minute for the
-            // players' games).
-            let iv = self.ivars();
-            let long = iv.covered_at.get().is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(120));
-            if !long && !wc3_run::game::join::loading_shown() {
-                return;
-            }
-            log::info!("the game shown: its map loads");
-            if let Some(c) = self.ivars().cover.borrow_mut().take() {
-                c.removeFromSuperview();
-            }
-            wc3_run::win::host::set_muted(false);
-            if let Some(t) = timer {
-                let _: () = unsafe { msg_send![t, invalidate] };
-            }
         }
 
         #[unsafe(method(join:))]
