@@ -79,6 +79,16 @@ or X11, xkbcommon. Run from the package, the launcher writes no entries of
 its own (they would hide the package's) and takes away those an earlier
 run without it wrote.
 
+### Publishing
+
+`./publish.sh` (or `./publish.sh 0.1.0`): the version raised (the last
+number, or the one given), committed, tagged `v<version>`, pushed. GitHub
+then builds wc3-run and the three installers with the scripts above
+(`.github/workflows/release.yml`: the .app zipped on an Intel Mac, the
+Windows installer by MinGW, the .deb on Ubuntu 22.04) and makes the
+release with them; its notes are GitHub's list of the commits. The script
+waits and says where the release is, or what failed.
+
 ## Tested
 
 - macOS: the window, the folder checked, Play's command starting the game;

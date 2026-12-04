@@ -1,0 +1,76 @@
+name: release
+# A tag v<version> (publish.sh pushes it): wc3-run and the launcher built,
+# the three installers made by the repo's own scripts, a GitHub release
+# with them (its notes: the commits since the last, GitHub's).
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          # wc3-run is x86-64 (the game's Game.dll is 32-bit x86): an
+          # Intel Mac builds it natively.
+          - runner: macos-15-intel
+            make: ./bundle.sh && ditto -c -k --keepParent "target/release/Warcraft III.app" "target/wc3-launcher-${V#v}-macos.zip"
+            file: target/wc3-launcher-*-macos.zip
+            run: cargo build --release
+          # Windows by MinGW from Linux (installer.sh's way, makensis).
+          - runner: ubuntu-latest
+            make: ./installer.sh && mv target/wc3-launcher-setup.exe "target/wc3-launcher-${V#v}-setup.exe"
+            file: target/wc3-launcher-*-setup.exe
+            run: cargo build --release --target x86_64-pc-windows-gnu
+            windows: true
+          # The oldest Ubuntu the .deb is for (glibc 2.35, GTK 4.6): what
+          # is built there runs on the newer ones.
+          - runner: ubuntu-22.04
+            make: ./deb.sh
+            file: target/wc3-launcher_*_amd64.deb
+            run: cargo build --release
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: wc3-launcher
+    steps:
+      # Side by side as in the developer's folder (the crates by path).
+      - uses: actions/checkout@v4
+        with: { path: wc3-launcher }
+      - uses: actions/checkout@v4
+        with: { repository: WarRaft/wc3-run, path: wc3-run }
+      - uses: actions/checkout@v4
+        with: { repository: WarRaft/parser-rs, path: parser-rs }
+      - uses: actions/checkout@v4
+        with: { repository: WarRaft/bni-rs, path: bni-rs }
+      - uses: actions/checkout@v4
+        with: { repository: WarRaft/blp-rs, path: blp-rs }
+      - uses: actions/checkout@v4
+        with: { repository: WarRaft/w3g-rs, path: w3g-rs }
+      - run: brew install librsvg
+        if: runner.os == 'macOS'
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libasound2-dev
+        if: runner.os == 'Linux' && !matrix.windows
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 nsis && rustup target add x86_64-pc-windows-gnu
+        if: matrix.windows
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "wc3-run -> target\nwc3-launcher -> target", key: "${{ matrix.runner }}-${{ matrix.windows }}" }
+      - run: ${{ matrix.run }}
+        working-directory: wc3-run
+      - run: ${{ matrix.make }}
+        env: { V: "${{ github.ref_name }}" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.runner }}-${{ matrix.windows }}
+          path: wc3-launcher/${{ matrix.file }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }
