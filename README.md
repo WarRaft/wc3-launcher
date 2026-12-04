@@ -23,6 +23,12 @@ joined and hosted.
   lie over the game (a layer above the game's view: the global chat
   later). The game's memory (the low 4 GB) is reserved first of all, before
   AppKit (`game::prepare`), the binary linked as wc3-run's (`build.rs`).
+  A lobby's game starts **at its map's loading**: the game boots and
+  joins under a cover (black, "The game is starting.") with its sound
+  muted (wc3-run's `host::set_muted`), its menu never seen or heard; the
+  cover comes off when the bridge sees the bot tell the game its
+  countdown is over (W3GS_COUNTDOWN_END, `lobby::map_loads`), a minute
+  at most. Play (no lobby) shows the game at once.
   Closing the window or Quit while it runs asks the game to close (in a
   game it asks first). A game run leaves its state in the process: when
   it ends the launcher starts itself again (`exec`, the same pid). On

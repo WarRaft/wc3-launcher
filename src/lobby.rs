@@ -357,6 +357,40 @@ async fn connect(id: &str, token: Option<&str>) -> Result<tokio_tungstenite::Web
 }
 
 /// One connection of the game carried to the site and back.
+/// The bot told the game its countdown is over (W3GS_COUNTDOWN_END): the
+/// map loads now. The window shows the game from then on.
+static LOADS: AtomicBool = AtomicBool::new(false);
+
+pub fn map_loads() -> bool {
+    LOADS.load(Ordering::Relaxed)
+}
+
+/// The bot's bytes to the game, cut in packets (`F7 id len16`) to see
+/// the countdown's end.
+#[derive(Default)]
+struct Watch(Vec<u8>);
+
+impl Watch {
+    fn push(&mut self, b: &[u8]) {
+        self.0.extend_from_slice(b);
+        while self.0.len() >= 4 {
+            let len = u16::from_le_bytes([self.0[2], self.0[3]]) as usize;
+            if self.0[0] != 0xF7 || len < 4 {
+                // Not the game's protocol: nothing more to see.
+                self.0.clear();
+                return;
+            }
+            if self.0.len() < len {
+                return;
+            }
+            if self.0[1] == 0x0B {
+                LOADS.store(true, Ordering::Relaxed);
+            }
+            self.0.drain(..len);
+        }
+    }
+}
+
 async fn pipe(tcp: tokio::net::TcpStream, id: &str, token: Option<&str>, stop: Arc<AtomicBool>) -> Result<(), String> {
     use futures_util::{SinkExt, StreamExt};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -366,6 +400,7 @@ async fn pipe(tcp: tokio::net::TcpStream, id: &str, token: Option<&str>, stop: A
     let (mut rd, mut wr) = tcp.into_split();
     let mut buf = vec![0u8; 16 * 1024];
     let mut check = tokio::time::interval(Duration::from_millis(500));
+    let mut watch = Watch::default();
     loop {
         tokio::select! {
             n = rd.read(&mut buf) => match n {
@@ -373,7 +408,10 @@ async fn pipe(tcp: tokio::net::TcpStream, id: &str, token: Option<&str>, stop: A
                 Ok(n) => ws_tx.send(Message::binary(buf[..n].to_vec())).await.map_err(|e| e.to_string())?,
             },
             m = ws_rx.next() => match m {
-                Some(Ok(Message::Binary(b))) => wr.write_all(&b).await.map_err(|e| e.to_string())?,
+                Some(Ok(Message::Binary(b))) => {
+                    watch.push(&b);
+                    wr.write_all(&b).await.map_err(|e| e.to_string())?
+                }
                 Some(Ok(Message::Close(_))) | None => break,
                 Some(Err(e)) => return Err(e.to_string()),
                 _ => {}
