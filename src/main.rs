@@ -24,6 +24,10 @@ pub struct Settings {
     pub game: Option<PathBuf>,
     /// The site's token (signed in: lobby's Host).
     pub token: Option<String>,
+    /// Sets of tags not wanted in the maps' list (a map whose post has
+    /// all of a set's tags left out): `[maps] hide="UjAPI,changelog"`, a
+    /// line a set. Kept here, not on the site's profile.
+    pub hide: Vec<Vec<String>>,
 }
 
 /// The user's settings folder for wc3: `~/Library/Application Support/wc3`,
@@ -48,7 +52,11 @@ impl Settings {
         let Some(text) = settings_file().and_then(|f| std::fs::read_to_string(f).ok()) else { return Settings::default() };
         let doc = bni_rs::parse_text(&text);
         let value = |sec: &str, key: &str| doc.section(sec).and_then(|s| s.get(key).next()).and_then(|i| i.fields.first()).and_then(|f| bni_rs::string::unquote(f).ok()).filter(|v| !v.is_empty());
-        Settings { game: value("game", "folder").map(PathBuf::from), token: value("site", "token") }
+        let hide = doc
+            .section("maps")
+            .map(|s| s.get("hide").filter_map(|i| i.fields.first()).filter_map(|f| bni_rs::string::unquote(f).ok()).map(|v| v.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        Settings { game: value("game", "folder").map(PathBuf::from), token: value("site", "token"), hide }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -60,6 +68,12 @@ impl Settings {
         }
         if let Some(t) = &self.token {
             text += &format!("\n[site]\ntoken={}\n", bni_rs::string::quote(t));
+        }
+        if !self.hide.is_empty() {
+            text += "\n[maps]\n";
+            for set in &self.hide {
+                text += &format!("hide={}\n", bni_rs::string::quote(&set.join(",")));
+            }
         }
         std::fs::write(file, text)
     }
@@ -282,8 +296,10 @@ mod tests {
             std::env::set_var("XDG_CONFIG_HOME", &dir);
         }
         let path = PathBuf::from(r#"C:\Games\Warcraft III "1.26a", ру"#);
-        Settings { game: Some(path.clone()), token: Some("t0k".into()) }.save().unwrap();
+        let hide = vec![vec!["UjAPI".to_string(), "changelog".to_string()], vec!["Карта".to_string()]];
+        Settings { game: Some(path.clone()), token: Some("t0k".into()), hide: hide.clone() }.save().unwrap();
         assert_eq!(Settings::load().token.as_deref(), Some("t0k"));
+        assert_eq!(Settings::load().hide, hide);
         assert_eq!(Settings::load().game, Some(path));
         std::fs::remove_dir_all(dir).unwrap();
     }

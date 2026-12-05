@@ -103,20 +103,42 @@ fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Va
 }
 
 /// What's asked of the site's maps: words, the players the map takes
-/// (`from-to`), melee or custom, only those hosted now.
+/// (`from-to`), melee or custom, only those hosted now, the sets of tags
+/// not wanted (the settings').
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MapQuery {
     pub q: String,
     pub players: String,
     pub layout: String,
     pub hosted: bool,
+    pub hide: Vec<Vec<String>>,
+}
+
+/// The site's tags' names, the most used first (what a set to hide is
+/// picked from: offered as it's typed).
+pub fn tags() -> Result<Vec<String>, String> {
+    let v = answer(agent().get(format!("{}/api/tags", site())).call())?;
+    Ok(v.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).map(String::from).collect())
+}
+
+/// The tag a spelling means on the site, by its name (none: no such tag;
+/// an error: the site not reached).
+pub fn tag(spelling: &str) -> Result<Option<String>, String> {
+    let v = answer(agent().get(format!("{}/api/tags/{}", site(), percent(spelling))).call())?;
+    Ok(v["name"].as_str().map(String::from))
+}
+
+/// A path's part with what's not plain percent-encoded (UTF-8's bytes).
+fn percent(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// The site's maps as asked (`/api/maps`, the site's Games page's too):
 /// the hosted first, then the newest; 200 at most.
 pub fn maps(ask: &MapQuery) -> Result<Vec<SiteMap>, String> {
     let mut r = agent().get(format!("{}/api/maps", site())).query("limit", "200");
-    for (k, v) in [("q", ask.q.trim()), ("players", ask.players.as_str()), ("layout", ask.layout.as_str()), ("hosted", if ask.hosted { "1" } else { "" })] {
+    let hide = ask.hide.iter().map(|s| s.join(",")).collect::<Vec<_>>().join(";");
+    for (k, v) in [("q", ask.q.trim()), ("players", ask.players.as_str()), ("layout", ask.layout.as_str()), ("hosted", if ask.hosted { "1" } else { "" }), ("hide", hide.as_str())] {
         if !v.is_empty() {
             r = r.query(k, v);
         }
@@ -488,6 +510,8 @@ mod tests {
 pub struct View {
     pub games: Vec<Hosted>,
     pub maps: Vec<SiteMap>,
+    /// The maps' answers so far (none yet: not "no maps").
+    pub maps_answered: u64,
     /// The signed-in user's name.
     pub user: Option<String>,
     /// What was done last (an error too).
@@ -558,7 +582,7 @@ impl Lobby {
                 });
             }
         });
-        l.ask_maps(MapQuery::default());
+        l.ask_maps(MapQuery { hide: crate::Settings::load().hide, ..Default::default() });
         l
     }
 
@@ -578,7 +602,10 @@ impl Lobby {
                     return;
                 }
                 match got {
-                    Ok(m) => i.view.maps = m,
+                    Ok(m) => {
+                        i.view.maps = m;
+                        i.view.maps_answered += 1;
+                    }
                     Err(e) => i.view.said = e,
                 }
             });

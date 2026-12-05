@@ -20,10 +20,10 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSControlSize, NSFont, NSLineBreakMode,
-    NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSSearchField, NSSwitch, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSControlTextEditingDelegate, NSTableViewStyle, NSImage, NSImageView, NSTextField, NSTextView, NSView,
+    NSAlert, NSAlertFirstButtonReturn, NSMenu, NSMenuItem, NSModalResponseOK, NSTextFieldDelegate, NSTokenField, NSTokenFieldDelegate, NSOpenPanel, NSPopUpButton, NSScrollView, NSSearchField, NSSwitch, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSControlTextEditingDelegate, NSTableViewStyle, NSImage, NSImageView, NSTextField, NSTextView, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{MainThreadMarker, NSIndexSet, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer};
+use objc2_foundation::{MainThreadMarker, NSArray, NSIndexSet, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer};
 use std::cell::{Cell, OnceCell, RefCell};
 
 /// The window's size, its columns' widths.
@@ -32,8 +32,10 @@ const H: f64 = 720.0;
 const SIDE: f64 = 230.0;
 const CHAT: f64 = 380.0;
 const MID: f64 = W - SIDE - CHAT;
-/// The maps' table's top (under the search; the filters' row lowers it) and bottom.
+/// The maps' table's top (under the search; the filters' rows lower it,
+/// by `FILTERS`) and bottom.
 const MAPS_TOP: f64 = H - 122.0;
+const FILTERS: f64 = 70.0;
 const MAPS_BOTTOM: f64 = 236.0;
 
 /// The menu's pages.
@@ -87,6 +89,14 @@ struct Ivars {
     players: OnceCell<Retained<NSPopUpButton>>,
     layout: OnceCell<Retained<NSPopUpButton>>,
     hosted: OnceCell<Retained<NSSwitch>>,
+    /// The sets of tags hidden (the settings'): the pull-down (a new one,
+    /// each shown again), the line saying them; the site's tags' names
+    /// (offered as a set's typed).
+    hide: OnceCell<Retained<NSPopUpButton>>,
+    hidden_said: OnceCell<Retained<NSTextField>>,
+    tag_names: RefCell<Vec<String>>,
+    /// The maps' answers drawn (`View::maps_answered`).
+    maps_answered: Cell<u64>,
     maps: OnceCell<Retained<NSTableView>>,
     map_about: OnceCell<Retained<NSTextField>>,
     games: OnceCell<Retained<NSTableView>>,
@@ -207,6 +217,19 @@ define_class!(
     }
 
     unsafe impl NSControlTextEditingDelegate for Launcher {}
+
+    unsafe impl NSTextFieldDelegate for Launcher {}
+
+    /// A set's tags typed: the site's that start so offered.
+    unsafe impl NSTokenFieldDelegate for Launcher {
+        #[unsafe(method_id(tokenField:completionsForSubstring:indexOfToken:indexOfSelectedItem:))]
+        fn completions(&self, _: &NSTokenField, part: &NSString, _: NSInteger, _: *mut NSInteger) -> Option<Retained<NSArray>> {
+            let part = part.to_string().trim_start_matches('#').to_lowercase();
+            let names = self.ivars().tag_names.borrow();
+            let found: Vec<Retained<AnyObject>> = names.iter().filter(|n| n.to_lowercase().starts_with(&part)).take(20).map(|n| Retained::into_super(Retained::into_super(NSString::from_str(n)))).collect();
+            Some(NSArray::from_retained_slice(&found))
+        }
+    }
 
     /// The menu's rows: an icon and the page's name.
     unsafe impl NSTableViewDelegate for Launcher {
@@ -372,9 +395,10 @@ define_class!(
                 players: at(&iv.players, &PLAYERS),
                 layout: at(&iv.layout, &LAYOUTS),
                 hosted: iv.hosted.get().unwrap().state() != 0,
+                hide: iv.settings.borrow().hide.clone(),
             };
             // The filters' button marked while one's on.
-            let on = !q.players.is_empty() || !q.layout.is_empty();
+            let on = !q.players.is_empty() || !q.layout.is_empty() || !q.hide.is_empty();
             iv.filters.get().unwrap().setTitle(&NSString::from_str(&format!("{}{}", t(Key::Filters), if on { " •" } else { "" })));
             iv.lobby.get().unwrap().ask_maps(q);
         }
@@ -387,8 +411,32 @@ define_class!(
             let show = row.isHidden();
             row.setHidden(!show);
             let scroll = iv.maps.get().unwrap().enclosingScrollView().unwrap();
-            let top = if show { MAPS_TOP - 36.0 } else { MAPS_TOP };
+            let top = if show { MAPS_TOP - FILTERS } else { MAPS_TOP };
             scroll.setFrame(rect(24.0, MAPS_BOTTOM, MID - 48.0, top - MAPS_BOTTOM));
+        }
+
+        /// The hidden tags' pull-down: a new set, or one shown again.
+        #[unsafe(method(hideTags:))]
+        fn hide_tags(&self, _: Option<&AnyObject>) {
+            let at = self.ivars().hide.get().unwrap().indexOfSelectedItem();
+            match at {
+                1 => self.new_set(),
+                n if n >= 3 => {
+                    {
+                        let mut s = self.ivars().settings.borrow_mut();
+                        let i = (n - 3) as usize;
+                        if i < s.hide.len() {
+                            s.hide.remove(i);
+                        }
+                        if let Err(e) = s.save() {
+                            eprintln!("wc3-launcher: settings not saved: {e}");
+                        }
+                    }
+                    self.draw_hidden();
+                    unsafe { msg_send![self, search: Option::<&AnyObject>::None] }
+                }
+                _ => {}
+            }
         }
 
         #[unsafe(method(pickGame:))]
@@ -643,12 +691,13 @@ impl Launcher {
         }
         games_page.addSubview(&hosted);
         label(&games_page, t(Key::HostedOnly), rect(446.0, H - 108.0, MID - 470.0, 20.0));
-        let filter_row = NSView::initWithFrame(NSView::alloc(mtm), rect(24.0, H - 152.0, MID - 48.0, 30.0));
+        // Two rows: the players and the type; the hidden tags.
+        let filter_row = NSView::initWithFrame(NSView::alloc(mtm), rect(24.0, H - 186.0, MID - 48.0, 64.0));
         filter_row.setHidden(true);
         games_page.addSubview(&filter_row);
         let choice = |x: f64, name: Key, items: Vec<String>| {
-            label(&filter_row, t(name), rect(x, 6.0, 70.0, 20.0));
-            let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(x + 72.0, 2.0, 140.0, 26.0), false);
+            label(&filter_row, t(name), rect(x, 40.0, 70.0, 20.0));
+            let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(x + 72.0, 36.0, 140.0, 26.0), false);
             fill(&p, &items, Some(0), mtm);
             // SAFETY: the target outlives the pop-up.
             unsafe {
@@ -660,6 +709,16 @@ impl Launcher {
         };
         let players = choice(0.0, Key::ColPlayers, PLAYERS.iter().map(|p| if p.is_empty() { t(Key::Any).to_string() } else if *p == "9-24" { "9+".into() } else { p.replace('-', "–") }).collect());
         let layout = choice(240.0, Key::ColType, vec![t(Key::Any).to_string(), t(Key::Melee).to_string(), t(Key::Forces).to_string()]);
+        let hide = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(0.0, 2.0, 150.0, 26.0), true);
+        // SAFETY: the target outlives the pull-down.
+        unsafe {
+            hide.setTarget(Some(self));
+            hide.setAction(Some(sel!(hideTags:)));
+        }
+        filter_row.addSubview(&hide);
+        let hidden_said = label(&filter_row, "", rect(160.0, 6.0, MID - 48.0 - 160.0, 20.0));
+        hidden_said.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        hidden_said.setTextColor(Some(&NSColor::secondaryLabelColor()));
         let maps = table(
             &games_page,
             rect(24.0, MAPS_BOTTOM, MID - 48.0, MAPS_TOP - MAPS_BOTTOM),
@@ -776,6 +835,12 @@ impl Launcher {
         let _ = (iv.window.set(window), iv.user.set(user), iv.sign_in.set(sign_in), iv.menu.set(menu), iv.said.set(said));
         *iv.pages.borrow_mut() = vec![games_page, lobby_page, game_page];
         let _ = (iv.search.set(search), iv.filters.set(filters), iv.filter_row.set(filter_row), iv.players.set(players), iv.layout.set(layout), iv.hosted.set(hosted));
+        let _ = (iv.hide.set(hide), iv.hidden_said.set(hidden_said));
+        self.draw_hidden();
+        // The filters' button marked if sets are kept.
+        if !iv.settings.borrow().hide.is_empty() {
+            iv.filters.get().unwrap().setTitle(&NSString::from_str(&format!("{} •", t(Key::Filters))));
+        }
         let _ = (iv.games.set(games), iv.join.set(join), iv.maps.set(maps), iv.map_about.set(map_about), iv.host.set(host));
         let _ = (iv.room.set(room), iv.room_map.set(room_map), iv.not_in.set(not_in), iv.start.set(start), iv.leave.set(leave));
         *iv.rows.borrow_mut() = rows;
@@ -909,7 +974,9 @@ impl Launcher {
 
         let maps_changed = *iv.map_list.borrow() != v.maps;
         let games_changed = *iv.all_games.borrow() != v.games;
-        if maps_changed || games_changed {
+        // An answer with no maps changes no list: its line said still.
+        let answered = v.maps_answered != iv.maps_answered.replace(v.maps_answered);
+        if maps_changed || games_changed || answered {
             let maps = iv.maps.get().unwrap();
             let chosen = usize::try_from(maps.selectedRow()).ok().and_then(|i| iv.map_list.borrow().get(i).map(|m| m.post.clone()));
             *iv.map_list.borrow_mut() = v.maps.clone();
@@ -941,6 +1008,92 @@ impl Launcher {
         iv.leave.get().unwrap().setHidden(v.joined.is_none());
     }
 
+    /// The hidden sets of tags: the pull-down's items (its title, a new
+    /// set, each to show again), the line saying them, the filters' mark.
+    fn draw_hidden(&self) {
+        let iv = self.ivars();
+        let sets = iv.settings.borrow().hide.clone();
+        let words = |s: &Vec<String>| format!("#{}", s.join(" #"));
+        let hide = iv.hide.get().unwrap();
+        fill(hide, &[t(Key::HideTags).to_string(), t(Key::NewSet).to_string()], None, self.mtm());
+        let menu = hide.menu().unwrap();
+        if !sets.is_empty() {
+            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+            for s in &sets {
+                let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(self.mtm()), &NSString::from_str(&t(Key::ShowAgain).replace("{set}", &words(s))), None, &NSString::from_str("")) };
+                menu.addItem(&item);
+            }
+        }
+        let said = if sets.is_empty() { String::new() } else { t(Key::NotShown).replace("{sets}", &sets.iter().map(words).collect::<Vec<_>>().join(" · ")) };
+        iv.hidden_said.get().unwrap().setStringValue(&NSString::from_str(&said));
+        iv.hidden_said.get().unwrap().setToolTip(Some(&NSString::from_str(&said)));
+    }
+
+    /// A new set of tags to hide: typed (the site's offered), each checked
+    /// on the site (one it hasn't: said, typed again), kept in the settings.
+    fn new_set(&self) {
+        let mtm = self.mtm();
+        let iv = self.ivars();
+        if iv.tag_names.borrow().is_empty()
+            && let Ok(names) = crate::lobby::tags()
+        {
+            *iv.tag_names.borrow_mut() = names;
+        }
+        let field = NSTokenField::initWithFrame(NSTokenField::alloc(mtm), rect(0.0, 0.0, 340.0, 24.0));
+        // SAFETY: the delegate (the application's) outlives the field.
+        unsafe { field.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        let mut note = String::new();
+        loop {
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str(t(Key::HideTags)));
+            alert.setInformativeText(&NSString::from_str(&format!("{}{note}", t(Key::HideTagsAbout))));
+            alert.addButtonWithTitle(&NSString::from_str(t(Key::Ok)));
+            alert.addButtonWithTitle(&NSString::from_str(t(Key::Cancel)));
+            alert.setAccessoryView(Some(&field));
+            alert.window().setInitialFirstResponder(Some(&field));
+            if alert.runModal() != NSAlertFirstButtonReturn {
+                return;
+            }
+            let typed: Vec<String> = field.stringValue().to_string().split(',').map(|t| t.trim().trim_start_matches('#').trim().to_string()).filter(|t| !t.is_empty()).collect();
+            if typed.is_empty() {
+                return;
+            }
+            // Each as the site names it.
+            let mut set = Vec::new();
+            let mut bad = None;
+            for tag in &typed {
+                match crate::lobby::tag(tag) {
+                    Ok(Some(name)) => set.push(name),
+                    Ok(None) => {
+                        bad = Some(t(Key::NoSuchTag).replace("{tag}", tag));
+                        break;
+                    }
+                    Err(e) => {
+                        bad = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some(b) = bad {
+                note = format!("\n\n{b}");
+                continue;
+            }
+            set.dedup();
+            {
+                let mut s = iv.settings.borrow_mut();
+                if !s.hide.contains(&set) {
+                    s.hide.push(set);
+                }
+                if let Err(e) = s.save() {
+                    eprintln!("wc3-launcher: settings not saved: {e}");
+                }
+            }
+            self.draw_hidden();
+            unsafe { msg_send![self, search: Option::<&AnyObject>::None] }
+            return;
+        }
+    }
+
     /// The chosen map's games (the joined one's chosen).
     fn draw_map_games(&self, v: &crate::lobby::View) {
         let iv = self.ivars();
@@ -967,7 +1120,11 @@ impl Launcher {
                 let size = format!("{:.1} MB", m.size as f64 / (1 << 20) as f64);
                 format!("{name} ({}, {size}) — {}", m.name, m.description.split_whitespace().collect::<Vec<_>>().join(" "))
             }
-            None if iv.map_list.borrow().is_empty() => t(if iv.hosted.get().unwrap().state() != 0 { Key::NothingHosted } else { Key::NoMaps }).to_string(),
+            None if iv.map_list.borrow().is_empty() && iv.maps_answered.get() > 0 => {
+                // Left out by what's asked: said so (not "no maps").
+                let asked = !iv.search.get().unwrap().stringValue().to_string().trim().is_empty() || iv.players.get().unwrap().indexOfSelectedItem() > 0 || iv.layout.get().unwrap().indexOfSelectedItem() > 0 || !iv.settings.borrow().hide.is_empty();
+                t(if iv.hosted.get().unwrap().state() != 0 { Key::NothingHosted } else if asked { Key::NoMapsFound } else { Key::NoMaps }).to_string()
+            }
             None => String::new(),
         };
         iv.map_about.get().unwrap().setStringValue(&NSString::from_str(&text));

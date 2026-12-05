@@ -61,6 +61,7 @@ pub enum Key {
     Forces,
     Fixed,
     NoMaps,
+    NoMapsFound,
     /// `{n}`: a team's number.
     Team,
     SignInToChat,
@@ -71,6 +72,19 @@ pub enum Key {
     SearchMaps,
     Filters,
     HostedOnly,
+    /// Sets of tags hidden from the maps: the pull-down, its items, the
+    /// line saying them, the dialog.
+    HideTags,
+    NewSet,
+    /// `{set}`.
+    ShowAgain,
+    /// `{sets}`.
+    NotShown,
+    HideTagsAbout,
+    /// `{tag}`.
+    NoSuchTag,
+    Ok,
+    Cancel,
     Any,
     NothingHosted,
     MenuLobby,
@@ -158,6 +172,7 @@ pub fn t(k: Key) -> &'static str {
         Key::Forces => ("Custom forces", "Свои команды"),
         Key::Fixed => ("Fixed settings", "Без выбора"),
         Key::NoMaps => ("No maps on the site.", "На сайте нет карт."),
+        Key::NoMapsFound => ("No maps found: change the search or the filters (hidden tags too).", "Карт не найдено: измените поиск или фильтры (и скрытые теги)."),
         Key::Team => ("Team {n}", "Команда {n}"),
         Key::SignInToChat => ("Sign in to chat.", "Чтобы писать в чат, войдите на сайт."),
         Key::MenuGames => ("Games", "Игры"),
@@ -165,6 +180,14 @@ pub fn t(k: Key) -> &'static str {
         Key::SearchMaps => ("Search maps", "Поиск карт"),
         Key::Filters => ("Filters", "Фильтры"),
         Key::HostedOnly => ("Hosted only", "Только хостящиеся"),
+        Key::HideTags => ("Hide tags", "Скрыть теги"),
+        Key::NewSet => ("New set…", "Новый набор…"),
+        Key::ShowAgain => ("Show again: {set}", "Показывать снова: {set}"),
+        Key::NotShown => ("Not shown: {sets}", "Не показываются: {sets}"),
+        Key::HideTagsAbout => ("Maps whose post has all the tags of the set won't be shown. Kept in the launcher.", "Карты, у поста которых есть все теги набора, не будут показываться. Хранится в лаунчере."),
+        Key::NoSuchTag => ("#{tag}: no such tag on the site.", "#{tag}: на сайте нет такого тега."),
+        Key::Ok => ("OK", "OK"),
+        Key::Cancel => ("Cancel", "Отмена"),
         Key::Any => ("Any", "Любой"),
         Key::NothingHosted => ("Nothing is hosted now: choose a map and Host.", "Сейчас ничего не хостится: выберите карту и нажмите «Создать»."),
         Key::MenuLobby => ("Lobby", "Лобби"),

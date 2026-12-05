@@ -12,7 +12,13 @@ The window (macOS) is in three columns, as the system's Settings: on the
 left a sidebar with the user (Sign in…, Sign out) and the menu — **Games**
 (the site's maps: the one list where one looks for what to play, the
 site's Games page as a list, from the same `/api/maps`: searched, filtered
-by players and type, the hosted only by a switch; each map's games now
+by players and type, the hosted only by a switch, sets of tags hidden
+(Filters' second row: Hide tags → New set…, a token field offering the
+site's tags; each set shown in a line beside it and Show again in the
+pull-down; a map whose post has all of a set's tags isn't listed: the
+site's `hide=`; the sets are the launcher's own, in its settings, not
+the site's profile; an empty list says what's asked left the maps out,
+not "no maps"); each map's games now
 counted, the chosen map's games under it: Join, or Host it), **Lobby**
 (the joined game's), **Warcraft III** (the folder, Play), each with its
 icon; in the middle the menu's page; on the right **the chat**: its room
@@ -112,9 +118,14 @@ opened), the user allows it there;
 
   [site]
   token="…"
+
+  [maps]
+  hide="UjAPI,changelog"
+  hide="Map"
   ```
 
-  The value a BNI string as bni-rs writes it (`string::quote`).
+  The value a BNI string as bni-rs writes it (`string::quote`); `hide`
+  a set of tags hidden from Games a line, its tags' names by commas.
 - **Linux desktop entries**, written by the launcher at start when no
   package put them (the .deb below), where they differ, in `~/.local/share/applications`:
   `org.warraft.Launcher.desktop` (Warcraft III in the applications, the
