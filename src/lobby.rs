@@ -44,8 +44,9 @@ pub struct Hosted {
     pub state: String,
     pub taken: u64,
     pub slots: u64,
-    /// The map's file on the site.
+    /// The map's file on the site, its post (the map's).
     pub file: String,
+    pub post: String,
 }
 
 impl Hosted {
@@ -61,6 +62,7 @@ impl Hosted {
             taken: v["taken"].as_u64().unwrap_or(0),
             slots: v["slots"].as_u64().unwrap_or(0),
             file: s("file"),
+            post: s("post"),
         }
     }
 }
@@ -100,11 +102,29 @@ fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Va
     Ok(v)
 }
 
-/// The site's maps a game is hosted from, newest first.
-pub fn maps() -> Result<Vec<SiteMap>, String> {
-    let v = answer(agent().get(format!("{}/api/maps", site())).call())?;
+/// What's asked of the site's maps: words, the players the map takes
+/// (`from-to`), melee or custom, only those hosted now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MapQuery {
+    pub q: String,
+    pub players: String,
+    pub layout: String,
+    pub hosted: bool,
+}
+
+/// The site's maps as asked (`/api/maps`, the site's Games page's too):
+/// the hosted first, then the newest; 200 at most.
+pub fn maps(ask: &MapQuery) -> Result<Vec<SiteMap>, String> {
+    let mut r = agent().get(format!("{}/api/maps", site())).query("limit", "200");
+    for (k, v) in [("q", ask.q.trim()), ("players", ask.players.as_str()), ("layout", ask.layout.as_str()), ("hosted", if ask.hosted { "1" } else { "" })] {
+        if !v.is_empty() {
+            r = r.query(k, v);
+        }
+    }
+    let v = answer(r.call())?;
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
-    Ok(v.as_array()
+    Ok(v["maps"]
+        .as_array()
         .into_iter()
         .flatten()
         .map(|m| SiteMap {
@@ -503,6 +523,9 @@ struct Inner {
     /// sends of it goes (`room`'s: none, it's gone).
     watching: Option<String>,
     feed: Option<std::sync::mpsc::Sender<Option<Value>>>,
+    /// The maps asked as; asked again how many times (the last's answer kept).
+    map_query: MapQuery,
+    map_asked: u64,
 }
 
 #[derive(Clone)]
@@ -534,11 +557,32 @@ impl Lobby {
                     None => i.token = None,
                 });
             }
-            if let Ok(maps) = maps() {
-                me.change(|i| i.view.maps = maps);
-            }
         });
+        l.ask_maps(MapQuery::default());
         l
+    }
+
+    /// The site's maps asked as `q` (on a thread; the last asked's answer kept).
+    pub fn ask_maps(&self, q: MapQuery) {
+        let n = {
+            let mut i = self.0.lock().expect("the lobby");
+            i.map_query = q.clone();
+            i.map_asked += 1;
+            i.map_asked
+        };
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let got = maps(&q);
+            me.change(|i| {
+                if i.map_asked != n {
+                    return;
+                }
+                match got {
+                    Ok(m) => i.view.maps = m,
+                    Err(e) => i.view.said = e,
+                }
+            });
+        });
     }
 
     fn change(&self, f: impl FnOnce(&mut Inner)) {
@@ -886,6 +930,20 @@ impl Lobby {
         match v["type"].as_str() {
             Some("games") => {
                 let games: Vec<Hosted> = v["games"].as_array().map(|a| a.iter().map(Hosted::of).collect()).unwrap_or_default();
+                // The maps hosted from changed: the maps asked again (the hosted first; the switch's are those).
+                let posts = |g: &[Hosted]| {
+                    let mut p: Vec<String> = g.iter().map(|g| g.post.clone()).collect();
+                    p.sort();
+                    p.dedup();
+                    p
+                };
+                let again = {
+                    let i = self.0.lock().expect("the lobby");
+                    (posts(&i.view.games) != posts(&games)).then(|| i.map_query.clone())
+                };
+                if let Some(q) = again {
+                    self.ask_maps(q);
+                }
                 self.change(|i| {
                     // Ours: the game this user hosts.
                     i.view.mine = games.iter().find(|g| i.user_id.as_deref() == Some(g.owner.as_str())).map(|g| g.id.clone());

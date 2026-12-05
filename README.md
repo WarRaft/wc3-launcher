@@ -10,10 +10,14 @@ joined and hosted.
 
 The window (macOS) is in three columns, as the system's Settings: on the
 left a sidebar with the user (Sign in…, Sign out) and the menu — **Games**
-(the site's), **Maps** (to host), **Lobby** (the joined game's), **Warcraft
-III** (the folder, Play), each with its icon; in the middle the menu's
-page; on the right **the chat**: its room chosen (everyone's; the map's:
-the joined game's map, else the one chosen in Maps; the joined game's, its
+(the site's maps: the one list where one looks for what to play, the
+site's Games page as a list, from the same `/api/maps`: searched, filtered
+by players and type, the hosted only by a switch; each map's games now
+counted, the chosen map's games under it: Join, or Host it), **Lobby**
+(the joined game's), **Warcraft III** (the folder, Play), each with its
+icon; in the middle the menu's page; on the right **the chat**: its room
+chosen (everyone's; the map's: the joined game's map, else the one chosen
+in Games; the joined game's, its
 players', shown when it's joined), its lines, a line to say (a room's
 new lines counted in the room's name while another's shown). The chat is
 the site's live connection (`/api/ws`, a WebSocket kept: connected again

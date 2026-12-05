@@ -1,7 +1,9 @@
 //! AppKit: one window in three columns, as the system's Settings. On the
-//! left (a sidebar) the user (Sign in, Sign out) and the menu: Games
-//! (the site's), Maps (to host), Lobby (the joined game's, as the
-//! game's own lobby: a row a slot), Warcraft III (the folder, Play). In
+//! left (a sidebar) the user (Sign in, Sign out) and the menu: Games (the
+//! site's maps, searched and filtered, each with the games hosted from it
+//! now: the site's Games page as a list; Host, Join), Lobby (the joined
+//! game's, as the game's own lobby: a row a slot), Warcraft III (the
+//! folder, Play). In
 //! the middle the menu's page. On the right the chat: its room chosen
 //! (everyone's, the map's, the game's), its lines, a line to say. When the
 //! game starts the window is the game and the chat beside it: one goes on
@@ -10,7 +12,7 @@
 //! Laid out by hand (a window of fixed size); drawn again from the lobby
 //! on a timer.
 
-use crate::lobby::{Hosted, Lobby, Room, SiteMap};
+use crate::lobby::{Hosted, Lobby, MapQuery, Room, SiteMap};
 use crate::text::{Key, t};
 use crate::{Settings, check, lobby_game, play, status};
 use objc2::rc::Retained;
@@ -18,7 +20,7 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSControlSize, NSFont, NSLineBreakMode,
-    NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSControlTextEditingDelegate, NSTableViewStyle, NSImage, NSImageView, NSTextField, NSTextView, NSView,
+    NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSSearchField, NSSwitch, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSControlTextEditingDelegate, NSTableViewStyle, NSImage, NSImageView, NSTextField, NSTextView, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{MainThreadMarker, NSIndexSet, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer};
@@ -30,23 +32,27 @@ const H: f64 = 720.0;
 const SIDE: f64 = 230.0;
 const CHAT: f64 = 380.0;
 const MID: f64 = W - SIDE - CHAT;
+/// The maps' table's top (under the search; the filters' row lowers it) and bottom.
+const MAPS_TOP: f64 = H - 122.0;
+const MAPS_BOTTOM: f64 = 236.0;
 
 /// The menu's pages.
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Games,
-    Maps,
     Lobby,
     Game,
 }
-const PAGES: [Page; 4] = [Page::Games, Page::Maps, Page::Lobby, Page::Game];
+const PAGES: [Page; 3] = [Page::Games, Page::Lobby, Page::Game];
+/// The filters' choices: the players a map takes, its kind.
+const PLAYERS: [&str; 5] = ["", "1-2", "3-4", "5-8", "9-24"];
+const LAYOUTS: [&str; 3] = ["", "melee", "custom"];
 
 impl Page {
     /// Its icon (an SF Symbol) and colour, as the Settings' are.
     fn icon(self) -> (&'static str, (f64, f64, f64)) {
         match self {
             Page::Games => ("gamecontroller.fill", (0.30, 0.55, 1.0)),
-            Page::Maps => ("map.fill", (0.25, 0.75, 0.40)),
             Page::Lobby => ("person.3.fill", (1.0, 0.62, 0.15)),
             Page::Game => ("gearshape.fill", (0.60, 0.60, 0.64)),
         }
@@ -55,7 +61,6 @@ impl Page {
     fn title(self) -> &'static str {
         t(match self {
             Page::Games => Key::MenuGames,
-            Page::Maps => Key::MenuMaps,
             Page::Lobby => Key::MenuLobby,
             Page::Game => Key::MenuGame,
         })
@@ -74,13 +79,21 @@ struct Ivars {
     said: OnceCell<Retained<NSTextField>>,
     pages: RefCell<Vec<Retained<NSView>>>,
     page: Cell<usize>,
-    // Games.
-    games: OnceCell<Retained<NSTableView>>,
-    join: OnceCell<Retained<NSButton>>,
-    // Maps.
+    // Games: the search, the filters, the hosted switch; the maps, the
+    // chosen one's description and games; Host, Join.
+    search: OnceCell<Retained<NSSearchField>>,
+    filters: OnceCell<Retained<NSButton>>,
+    filter_row: OnceCell<Retained<NSView>>,
+    players: OnceCell<Retained<NSPopUpButton>>,
+    layout: OnceCell<Retained<NSPopUpButton>>,
+    hosted: OnceCell<Retained<NSSwitch>>,
     maps: OnceCell<Retained<NSTableView>>,
     map_about: OnceCell<Retained<NSTextField>>,
+    games: OnceCell<Retained<NSTableView>>,
+    join: OnceCell<Retained<NSButton>>,
     host: OnceCell<Retained<NSButton>>,
+    /// Every game hosted now (the maps' Games column).
+    all_games: RefCell<Vec<Hosted>>,
     // Lobby: the joined game's name, its map (the countdown), its slots.
     room: OnceCell<Retained<NSTextField>>,
     room_map: OnceCell<Retained<NSTextField>>,
@@ -339,13 +352,43 @@ define_class!(
             }
         }
 
-        /// A map chosen: what it is, whether Host can, its chat offered.
+        /// A map chosen: what it is, its games, whether Host can, its chat offered.
         #[unsafe(method(pickMap:))]
         fn pick_map(&self, _: Option<&AnyObject>) {
             self.about_map();
             let v = self.ivars().lobby.get().unwrap().view();
+            self.draw_map_games(&v);
             self.buttons(&v);
             self.draw_rooms(&v);
+        }
+
+        /// The search, a filter or the hosted switch changed: the maps asked again.
+        #[unsafe(method(search:))]
+        fn search(&self, _: Option<&AnyObject>) {
+            let iv = self.ivars();
+            let at = |p: &OnceCell<Retained<NSPopUpButton>>, list: &[&str]| usize::try_from(p.get().unwrap().indexOfSelectedItem()).ok().and_then(|i| list.get(i)).copied().unwrap_or("").to_string();
+            let q = MapQuery {
+                q: iv.search.get().unwrap().stringValue().to_string(),
+                players: at(&iv.players, &PLAYERS),
+                layout: at(&iv.layout, &LAYOUTS),
+                hosted: iv.hosted.get().unwrap().state() != 0,
+            };
+            // The filters' button marked while one's on.
+            let on = !q.players.is_empty() || !q.layout.is_empty();
+            iv.filters.get().unwrap().setTitle(&NSString::from_str(&format!("{}{}", t(Key::Filters), if on { " •" } else { "" })));
+            iv.lobby.get().unwrap().ask_maps(q);
+        }
+
+        /// The filters' row shown or hidden (the maps' table under it).
+        #[unsafe(method(filters:))]
+        fn filters(&self, _: Option<&AnyObject>) {
+            let iv = self.ivars();
+            let row = iv.filter_row.get().unwrap();
+            let show = row.isHidden();
+            row.setHidden(!show);
+            let scroll = iv.maps.get().unwrap().enclosingScrollView().unwrap();
+            let top = if show { MAPS_TOP - 36.0 } else { MAPS_TOP };
+            scroll.setFrame(rect(24.0, MAPS_BOTTOM, MID - 48.0, top - MAPS_BOTTOM));
         }
 
         #[unsafe(method(pickGame:))]
@@ -579,30 +622,64 @@ impl Launcher {
         said.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
         said.setTextColor(Some(&NSColor::secondaryLabelColor()));
 
-        // Games.
+        // Games: the site's maps (searched, filtered, the hosted only),
+        // the chosen one's games.
         let games_page = page();
         title(&games_page, Page::Games.title());
+        let search = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), rect(24.0, H - 112.0, 250.0, 28.0));
+        search.setPlaceholderString(Some(&NSString::from_str(t(Key::SearchMaps))));
+        // SAFETY: the target outlives the field.
+        unsafe {
+            search.setTarget(Some(self));
+            search.setAction(Some(sel!(search:)));
+        }
+        games_page.addSubview(&search);
+        let filters = button(&games_page, Key::Filters, sel!(filters:), rect(280.0, H - 114.0, 110.0, 32.0));
+        let hosted = NSSwitch::initWithFrame(NSSwitch::alloc(mtm), rect(400.0, H - 110.0, 40.0, 24.0));
+        // SAFETY: the target outlives the switch.
+        unsafe {
+            hosted.setTarget(Some(self));
+            hosted.setAction(Some(sel!(search:)));
+        }
+        games_page.addSubview(&hosted);
+        label(&games_page, t(Key::HostedOnly), rect(446.0, H - 108.0, MID - 470.0, 20.0));
+        let filter_row = NSView::initWithFrame(NSView::alloc(mtm), rect(24.0, H - 152.0, MID - 48.0, 30.0));
+        filter_row.setHidden(true);
+        games_page.addSubview(&filter_row);
+        let choice = |x: f64, name: Key, items: Vec<String>| {
+            label(&filter_row, t(name), rect(x, 6.0, 70.0, 20.0));
+            let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(x + 72.0, 2.0, 140.0, 26.0), false);
+            fill(&p, &items, Some(0), mtm);
+            // SAFETY: the target outlives the pop-up.
+            unsafe {
+                p.setTarget(Some(self));
+                p.setAction(Some(sel!(search:)));
+            }
+            filter_row.addSubview(&p);
+            p
+        };
+        let players = choice(0.0, Key::ColPlayers, PLAYERS.iter().map(|p| if p.is_empty() { t(Key::Any).to_string() } else if *p == "9-24" { "9+".into() } else { p.replace('-', "–") }).collect());
+        let layout = choice(240.0, Key::ColType, vec![t(Key::Any).to_string(), t(Key::Melee).to_string(), t(Key::Forces).to_string()]);
+        let maps = table(
+            &games_page,
+            rect(24.0, MAPS_BOTTOM, MID - 48.0, MAPS_TOP - MAPS_BOTTOM),
+            &[("map", Key::ColMap, 190.0), ("players", Key::ColPlayers, 60.0), ("type", Key::ColType, 100.0), ("games", Key::MenuGames, 50.0), ("author", Key::ColAuthor, 100.0)],
+            sel!(pickMap:),
+        );
+        let map_about = wrapping(&games_page, rect(24.0, 178.0, MID - 48.0, 50.0));
+        map_about.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
+        map_about.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        map_about.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         let games = table(
             &games_page,
-            rect(24.0, 64.0, MID - 48.0, H - 150.0),
-            &[("game", Key::ColGame, 150.0), ("map", Key::ColMap, 130.0), ("host", Key::ColHost, 90.0), ("players", Key::ColPlayers, 60.0), ("state", Key::ColState, 60.0)],
+            rect(24.0, 56.0, MID - 48.0, 114.0),
+            &[("game", Key::ColGame, 190.0), ("host", Key::ColHost, 110.0), ("players", Key::ColPlayers, 70.0), ("state", Key::ColState, 80.0)],
             sel!(pickGame:),
         );
         // SAFETY: the target outlives the table.
         unsafe { games.setDoubleAction(Some(sel!(join:))) };
-        let join = button(&games_page, Key::Join, sel!(join:), rect(MID - 144.0, 16.0, 120.0, 32.0));
-
-        // Maps.
-        let maps_page = page();
-        title(&maps_page, Page::Maps.title());
-        let maps = table(
-            &maps_page,
-            rect(24.0, 280.0, MID - 48.0, H - 366.0),
-            &[("map", Key::ColMap, 190.0), ("type", Key::ColType, 110.0), ("players", Key::ColPlayers, 60.0), ("author", Key::ColAuthor, 110.0)],
-            sel!(pickMap:),
-        );
-        let map_about = wrapping(&maps_page, rect(24.0, 64.0, MID - 48.0, 200.0));
-        let host = button(&maps_page, Key::Host, sel!(host:), rect(MID - 144.0, 16.0, 120.0, 32.0));
+        let join = button(&games_page, Key::Join, sel!(join:), rect(MID - 272.0, 16.0, 120.0, 32.0));
+        let host = button(&games_page, Key::Host, sel!(host:), rect(MID - 144.0, 16.0, 120.0, 32.0));
 
         // Lobby.
         let lobby_page = page();
@@ -697,7 +774,8 @@ impl Launcher {
         window.makeKeyAndOrderFront(None);
         let iv = self.ivars();
         let _ = (iv.window.set(window), iv.user.set(user), iv.sign_in.set(sign_in), iv.menu.set(menu), iv.said.set(said));
-        *iv.pages.borrow_mut() = vec![games_page, maps_page, lobby_page, game_page];
+        *iv.pages.borrow_mut() = vec![games_page, lobby_page, game_page];
+        let _ = (iv.search.set(search), iv.filters.set(filters), iv.filter_row.set(filter_row), iv.players.set(players), iv.layout.set(layout), iv.hosted.set(hosted));
         let _ = (iv.games.set(games), iv.join.set(join), iv.maps.set(maps), iv.map_about.set(map_about), iv.host.set(host));
         let _ = (iv.room.set(room), iv.room_map.set(room_map), iv.not_in.set(not_in), iv.start.set(start), iv.leave.set(leave));
         *iv.rows.borrow_mut() = rows;
@@ -767,6 +845,10 @@ impl Launcher {
                 "map" => m.map_name.clone(),
                 "type" => crate::text::layout_name(&m.layout).to_string(),
                 "players" => m.players.to_string(),
+                "games" => match iv.all_games.borrow().iter().filter(|g| g.post == m.post).count() {
+                    0 => String::new(),
+                    n => format!("● {n}"),
+                },
                 _ if m.author.is_empty() => m.poster.clone(),
                 _ => m.author.clone(),
             }
@@ -821,28 +903,22 @@ impl Launcher {
         if *iv.joined_drawn.borrow() != v.joined {
             *iv.joined_drawn.borrow_mut() = v.joined.clone();
             if v.joined.is_some() {
-                self.show_page(2);
+                self.show_page(PAGES.iter().position(|p| *p == Page::Lobby).unwrap());
             }
         }
 
-        let games = iv.games.get().unwrap();
-        let chosen = usize::try_from(games.selectedRow()).ok().and_then(|i| iv.game_list.borrow().get(i).map(|g| g.id.clone()));
-        let chosen = v.joined.clone().or(chosen);
-        if *iv.game_list.borrow() != v.games {
-            *iv.game_list.borrow_mut() = v.games.clone();
-            games.reloadData();
-        }
-        select(games, chosen.and_then(|c| v.games.iter().position(|g| g.id == c)));
-        games.setEnabled(v.joined.is_none());
-
-        if *iv.map_list.borrow() != v.maps {
+        let maps_changed = *iv.map_list.borrow() != v.maps;
+        let games_changed = *iv.all_games.borrow() != v.games;
+        if maps_changed || games_changed {
             let maps = iv.maps.get().unwrap();
-            let chosen = usize::try_from(maps.selectedRow()).ok().and_then(|i| iv.map_list.borrow().get(i).map(|m| m.file.clone()));
+            let chosen = usize::try_from(maps.selectedRow()).ok().and_then(|i| iv.map_list.borrow().get(i).map(|m| m.post.clone()));
             *iv.map_list.borrow_mut() = v.maps.clone();
+            *iv.all_games.borrow_mut() = v.games.clone();
             maps.reloadData();
-            select(maps, chosen.and_then(|c| v.maps.iter().position(|m| m.file == c)));
+            select(maps, chosen.and_then(|c| v.maps.iter().position(|m| m.post == c)));
             self.about_map();
         }
+        self.draw_map_games(&v);
 
         self.buttons(&v);
         self.draw_room(v.room.as_ref());
@@ -859,9 +935,26 @@ impl Launcher {
         let join = iv.join.get().unwrap();
         join.setTitle(&NSString::from_str(t(if v.joined.is_some() { Key::Leave } else { Key::Join })));
         join.setEnabled(v.joined.is_some() || iv.games.get().unwrap().selectedRow() >= 0);
+        join.setHidden(v.joined.is_none() && iv.game_list.borrow().is_empty());
         iv.host.get().unwrap().setEnabled(v.user.is_some() && v.mine.is_none() && iv.maps.get().unwrap().selectedRow() >= 0);
         iv.start.get().unwrap().setEnabled(v.room.as_ref().is_some_and(|r| r.owner && r.lobby == "open"));
         iv.leave.get().unwrap().setHidden(v.joined.is_none());
+    }
+
+    /// The chosen map's games (the joined one's chosen).
+    fn draw_map_games(&self, v: &crate::lobby::View) {
+        let iv = self.ivars();
+        let post = usize::try_from(iv.maps.get().unwrap().selectedRow()).ok().and_then(|r| iv.map_list.borrow().get(r).map(|m| m.post.clone()));
+        let list: Vec<Hosted> = v.games.iter().filter(|g| post.as_deref() == Some(g.post.as_str())).cloned().collect();
+        let games = iv.games.get().unwrap();
+        let chosen = usize::try_from(games.selectedRow()).ok().and_then(|i| iv.game_list.borrow().get(i).map(|g| g.id.clone()));
+        let chosen = v.joined.clone().or(chosen).or_else(|| (list.len() == 1).then(|| list[0].id.clone()));
+        if *iv.game_list.borrow() != list {
+            *iv.game_list.borrow_mut() = list.clone();
+            games.reloadData();
+        }
+        select(games, chosen.and_then(|c| list.iter().position(|g| g.id == c)));
+        games.setEnabled(v.joined.is_none());
     }
 
     /// The chosen map: its name, type, players, description.
@@ -872,9 +965,9 @@ impl Launcher {
             Some(m) => {
                 let name = if m.map_name.is_empty() { &m.title } else { &m.map_name };
                 let size = format!("{:.1} MB", m.size as f64 / (1 << 20) as f64);
-                format!("{name} ({})\n{} · {}: {} · {size}\n\n{}", m.name, crate::text::layout_name(&m.layout), t(Key::ColPlayers), m.players, m.description)
+                format!("{name} ({}, {size}) — {}", m.name, m.description.split_whitespace().collect::<Vec<_>>().join(" "))
             }
-            None if iv.map_list.borrow().is_empty() => t(Key::NoMaps).to_string(),
+            None if iv.map_list.borrow().is_empty() => t(if iv.hosted.get().unwrap().state() != 0 { Key::NothingHosted } else { Key::NoMaps }).to_string(),
             None => String::new(),
         };
         iv.map_about.get().unwrap().setStringValue(&NSString::from_str(&text));

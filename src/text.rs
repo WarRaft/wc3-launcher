@@ -67,6 +67,12 @@ pub enum Key {
     /// The side's menu.
     MenuGames,
     MenuMaps,
+    /// The Games page's search, filters, switch.
+    SearchMaps,
+    Filters,
+    HostedOnly,
+    Any,
+    NothingHosted,
     MenuLobby,
     MenuGame,
     /// The chat rooms: the site's; `{name}`: a map's, a game's.
@@ -156,6 +162,11 @@ pub fn t(k: Key) -> &'static str {
         Key::SignInToChat => ("Sign in to chat.", "Чтобы писать в чат, войдите на сайт."),
         Key::MenuGames => ("Games", "Игры"),
         Key::MenuMaps => ("Maps", "Карты"),
+        Key::SearchMaps => ("Search maps", "Поиск карт"),
+        Key::Filters => ("Filters", "Фильтры"),
+        Key::HostedOnly => ("Hosted only", "Только хостящиеся"),
+        Key::Any => ("Any", "Любой"),
+        Key::NothingHosted => ("Nothing is hosted now: choose a map and Host.", "Сейчас ничего не хостится: выберите карту и нажмите «Создать»."),
         Key::MenuLobby => ("Lobby", "Лобби"),
         Key::MenuGame => ("Warcraft III", "Warcraft III"),
         Key::ChatGlobal => ("Everyone", "Общий"),
