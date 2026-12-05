@@ -44,6 +44,8 @@ pub struct Hosted {
     pub state: String,
     pub taken: u64,
     pub slots: u64,
+    /// The map's file on the site.
+    pub file: String,
 }
 
 impl Hosted {
@@ -58,6 +60,7 @@ impl Hosted {
             state: s("state"),
             taken: v["taken"].as_u64().unwrap_or(0),
             slots: v["slots"].as_u64().unwrap_or(0),
+            file: s("file"),
         }
     }
 }
@@ -66,7 +69,8 @@ impl Hosted {
 /// map's w3i says (the site's `/api/maps`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SiteMap {
-    /// The post's title, its author (on the site).
+    /// The post's id, title, its author (on the site).
+    pub post: String,
     pub title: String,
     pub poster: String,
     pub file: String,
@@ -110,6 +114,7 @@ pub fn maps() -> Result<Vec<SiteMap>, String> {
         .into_iter()
         .flatten()
         .map(|m| SiteMap {
+            post: s(&m["post"]),
             title: s(&m["title"]),
             poster: s(&m["author"]),
             file: s(&m["file"]),
@@ -140,6 +145,23 @@ pub fn act(token: &str, id: &str, what: &str, body: Option<Value>) -> Result<Val
         Some(b) => r.header("Content-Type", "application/json").send(b.to_string()),
         None => r.send_empty(),
     })
+}
+
+/// A chat's line: `name` none for the site's own words.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Line {
+    pub id: String,
+    pub name: String,
+    pub text: String,
+}
+
+/// What the window asks of the chat's connection.
+enum ChatAsk {
+    Join(String),
+    Leave(String),
+    Say(String, String),
+    /// Signed in or out: connected again as who it is now.
+    Again,
 }
 
 /// A slot of a game's lobby (the site's, as the game's own lobby has it).
@@ -378,9 +400,10 @@ async fn carry(id: String, token: Option<String>, listener: std::net::TcpListene
 trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Io for T {}
 
-/// The site's WebSocket for the game: TLS by rustls (the system's
-/// certificates aside: webpki's roots) for https, plain for a site here.
-async fn connect(id: &str, token: Option<&str>) -> Result<tokio_tungstenite::WebSocketStream<Box<dyn Io>>, String> {
+/// A WebSocket of the site (`path`: its path and query): TLS by rustls
+/// (the system's certificates aside: webpki's roots) for https, plain for
+/// a site here.
+async fn connect(path: &str, token: Option<&str>) -> Result<tokio_tungstenite::WebSocketStream<Box<dyn Io>>, String> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let site = site();
     let (tls, rest) = match site.split_once("://") {
@@ -389,7 +412,7 @@ async fn connect(id: &str, token: Option<&str>) -> Result<tokio_tungstenite::Web
         None => (false, site.as_str()),
     };
     let host = rest.split('/').next().unwrap_or(rest).to_string();
-    let url = format!("{}://{host}/api/play?game={id}&seat={}", if tls { "wss" } else { "ws" }, seat());
+    let url = format!("{}://{host}{path}", if tls { "wss" } else { "ws" });
     let mut req = url.into_client_request().map_err(|e| e.to_string())?;
     if let Some(t) = token {
         req.headers_mut().insert("Authorization", format!("Bearer {t}").parse().map_err(|_| "token")?);
@@ -422,7 +445,7 @@ async fn pipe(tcp: tokio::net::TcpStream, id: &str, token: Option<&str>, stop: A
     use futures_util::{SinkExt, StreamExt};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_tungstenite::tungstenite::Message;
-    let ws = connect(id, token).await?;
+    let ws = connect(&format!("/api/play?game={id}&seat={}", seat()), token).await?;
     let (mut ws_tx, mut ws_rx) = ws.split();
     let (mut rd, mut wr) = tcp.into_split();
     let mut buf = vec![0u8; 16 * 1024];
@@ -471,6 +494,11 @@ pub struct View {
     pub mine: Option<String>,
     /// The joined game's lobby.
     pub room: Option<Room>,
+    /// The chat room shown (`global`, `map:<post>`, `game:<id>`), its
+    /// lines; the lines come since each other room was last shown.
+    pub chat_room: String,
+    pub chat: Vec<Line>,
+    pub unread: std::collections::HashMap<String, usize>,
     pub version: u64,
 }
 
@@ -483,6 +511,11 @@ struct Inner {
     busy: bool,
     /// The sign-in page the launcher waits on (Sign in again opens it again).
     signing_in: Option<String>,
+    /// Each chat room's lines read so far; the rooms joined; the chat's
+    /// connection's way in.
+    chats: std::collections::HashMap<String, Vec<Line>>,
+    rooms: Vec<String>,
+    chat: Option<tokio::sync::mpsc::UnboundedSender<ChatAsk>>,
 }
 
 #[derive(Clone)]
@@ -491,7 +524,17 @@ pub struct Lobby(Arc<std::sync::Mutex<Inner>>);
 impl Lobby {
     /// The lobby, its token the settings' (who it is asked of the site).
     pub fn start(token: Option<String>) -> Lobby {
-        let l = Lobby(Arc::new(std::sync::Mutex::new(Inner { token: token.clone(), ..Default::default() })));
+        let mut inner = Inner { token: token.clone(), ..Default::default() };
+        inner.view.chat_room = "global".into();
+        let l = Lobby(Arc::new(std::sync::Mutex::new(inner)));
+        // The chat: the site's live connection, its rooms joined.
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        l.0.lock().expect("the lobby").chat = Some(tx);
+        let me = l.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+            rt.block_on(me.chat_live(rx));
+        });
         let me = l.clone();
         std::thread::spawn(move || {
             if let Some(t) = token {
@@ -587,6 +630,9 @@ impl Lobby {
                     let _ = s.save();
                     let who = crate::signin::me(&token);
                     me.change(|i| {
+                        if let Some(tx) = &i.chat {
+                            let _ = tx.send(ChatAsk::Again);
+                        }
                         i.token = Some(token);
                         if let Some((id, name)) = who {
                             i.user_id = Some(id);
@@ -597,6 +643,22 @@ impl Lobby {
                 }
                 Err(e) => me.say(format!("{} {e}", t(Key::SignInFailed))),
             }
+        });
+    }
+
+    /// Signs out: the token forgotten (here and in the settings).
+    pub fn sign_out(&self) {
+        let mut st = crate::Settings::load();
+        st.token = None;
+        let _ = st.save();
+        self.change(|i| {
+            if let Some(tx) = &i.chat {
+                let _ = tx.send(ChatAsk::Again);
+            }
+            i.token = None;
+            i.user_id = None;
+            i.view.user = None;
+            i.view.mine = None;
         });
     }
 
@@ -742,6 +804,140 @@ impl Lobby {
         let text = text.trim();
         if !text.is_empty() {
             self.lobby_act("say", Some(serde_json::json!({ "text": text })));
+        }
+    }
+
+    /// The chat rooms the window offers (joined; the others left), and
+    /// the one shown: `global`, `map:<post id>`, `game:<game id>`.
+    pub fn chat_rooms(&self, rooms: &[String], shown: &str) {
+        let mut i = self.0.lock().expect("the lobby");
+        if i.rooms == rooms && i.view.chat_room == shown {
+            return;
+        }
+        let tx = i.chat.clone();
+        for r in rooms.iter().filter(|r| !i.rooms.contains(r)) {
+            tx.as_ref().map(|t| t.send(ChatAsk::Join(r.clone())));
+        }
+        for r in i.rooms.iter().filter(|r| !rooms.contains(r)) {
+            tx.as_ref().map(|t| t.send(ChatAsk::Leave(r.clone())));
+        }
+        let gone: Vec<String> = i.chats.keys().filter(|r| !rooms.contains(r)).cloned().collect();
+        for r in gone {
+            i.chats.remove(&r);
+            i.view.unread.remove(&r);
+        }
+        i.rooms = rooms.to_vec();
+        i.view.chat_room = shown.to_string();
+        i.view.chat = i.chats.get(shown).cloned().unwrap_or_default();
+        i.view.unread.remove(shown);
+        i.view.version += 1;
+    }
+
+    /// The chat's connection, kept: connected again 2 s after it's lost,
+    /// its rooms joined again.
+    async fn chat_live(&self, mut asks: tokio::sync::mpsc::UnboundedReceiver<ChatAsk>) {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let send = |what: Value| Message::text(what.to_string());
+        loop {
+            let (token, rooms) = {
+                let i = self.0.lock().expect("the lobby");
+                (i.token.clone(), i.rooms.clone())
+            };
+            let mut ws = match connect(&format!("/api/ws?seat={}", seat()), token.as_deref()).await {
+                Ok(ws) => ws,
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    // What was asked meanwhile is in `rooms` (joins) or lost (lines said).
+                    while asks.try_recv().is_ok() {}
+                    continue;
+                }
+            };
+            let mut ok = true;
+            for r in rooms {
+                ok &= ws.send(send(serde_json::json!({ "type": "join", "room": r }))).await.is_ok();
+            }
+            while ok {
+                tokio::select! {
+                    ask = asks.recv() => {
+                        let msg = match ask {
+                            Some(ChatAsk::Join(r)) => serde_json::json!({ "type": "join", "room": r }),
+                            Some(ChatAsk::Leave(r)) => serde_json::json!({ "type": "leave", "room": r }),
+                            Some(ChatAsk::Say(r, text)) => serde_json::json!({ "type": "say", "room": r, "text": text }),
+                            Some(ChatAsk::Again) => break,
+                            None => return,
+                        };
+                        ok = ws.send(send(msg)).await.is_ok();
+                    }
+                    got = ws.next() => match got {
+                        Some(Ok(Message::Text(t))) => {
+                            if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                                self.chat_got(&v);
+                            }
+                        }
+                        Some(Ok(_)) => {}
+                        _ => ok = false,
+                    },
+                }
+            }
+            let _ = ws.close(None).await;
+            tokio::time::sleep(Duration::from_millis(if ok { 0 } else { 2000 })).await;
+        }
+    }
+
+    /// The site's chat message: a room's lines (its history: all of them
+    /// anew), or what a line said was refused for.
+    fn chat_got(&self, v: &Value) {
+        let room = v["room"].as_str().unwrap_or("").to_string();
+        match v["type"].as_str() {
+            Some("chat") => {
+                let s = |v: &Value| match v {
+                    Value::String(s) => s.clone(),
+                    Value::Null => String::new(),
+                    v => v.to_string(),
+                };
+                let new: Vec<Line> = v["lines"].as_array().into_iter().flatten().map(|l| Line { id: s(&l["id"]), name: s(&l["name"]), text: s(&l["text"]) }).collect();
+                let history = v["history"].as_bool().unwrap_or(false);
+                self.change(|i| {
+                    if !i.rooms.contains(&room) {
+                        return;
+                    }
+                    let lines = i.chats.entry(room.clone()).or_default();
+                    if history {
+                        *lines = new;
+                    } else {
+                        let n = new.len();
+                        lines.extend(new);
+                        if i.view.chat_room != room {
+                            *i.view.unread.entry(room.clone()).or_default() += n;
+                        }
+                    }
+                    let over = lines.len().saturating_sub(500);
+                    lines.drain(..over);
+                    if i.view.chat_room == room {
+                        i.view.chat = lines.clone();
+                    }
+                });
+            }
+            Some("chat_error") => self.say(v["error"].as_str().unwrap_or("").to_string()),
+            _ => {}
+        }
+    }
+
+    /// Says `text` in the chat room shown.
+    pub fn chat_say(&self, text: &str) {
+        use crate::text::{Key, t};
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let i = self.0.lock().expect("the lobby");
+        if i.token.is_none() {
+            drop(i);
+            return self.say(t(Key::SignInToChat));
+        }
+        if let Some(tx) = &i.chat {
+            let _ = tx.send(ChatAsk::Say(i.view.chat_room.clone(), text));
         }
     }
 

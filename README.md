@@ -8,6 +8,23 @@ joined and hosted.
 
 ## What it does
 
+The window (macOS) is in three columns, as the system's Settings: on the
+left a sidebar with the user (Sign in…, Sign out) and the menu — **Games**
+(the site's), **Maps** (to host), **Lobby** (the joined game's), **Warcraft
+III** (the folder, Play), each with its icon; in the middle the menu's
+page; on the right **the chat**: its room chosen (everyone's; the map's:
+the joined game's map, else the one chosen in Maps; the joined game's, its
+players', shown when it's joined), its lines, a line to say (a room's
+new lines counted in the room's name while another's shown). The chat is
+the site's live connection (`/api/ws`, a WebSocket kept: connected again
+2 s after it's lost, its rooms joined again; connected again as who it is
+when one signs in or out), no asking the site on a timer. When the game
+starts, the window is the game and the chat's column beside it: a player
+goes on chatting in the game (the chat's field clicked takes the keys,
+the game clicked takes them back; Enter says the line and gives the keys
+back to the game). Windows and Linux: the window as it was (the lobby's
+slots as text, the lobby's chat) for now.
+
 - **The game's folder** (Choose…): the system's own folder dialog. What's
   there is said at once: Warcraft III 1.26a (Game.dll's file version,
   1.26.0.6401), another version (wc3-run runs 1.26a only), or not the
@@ -17,8 +34,8 @@ joined and hosted.
   library of the launcher, run in its process on the main thread (from a
   timer of the window's), drawing in a view of the window and taking its
   events from there (wc3-run's `host/embed.rs`); the window takes the
-  game's size (4:3, three quarters of the screen's height), the lobby's
-  views make way. One process from the lobby to the game's end: the
+  game's size (4:3, three quarters of the screen's height) and the
+  chat's beside it, the menu's pages make way. One process from the lobby to the game's end: the
   site's connection never handed over, and the launcher's own views can
   lie over the game (a layer above the game's view: the global chat
   later). The game's memory (the low 4 GB) is reserved first of all, before

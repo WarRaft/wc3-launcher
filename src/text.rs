@@ -61,6 +61,19 @@ pub enum Key {
     NoMaps,
     /// `{n}`: a team's number.
     Team,
+    SignInToChat,
+    /// The side's menu.
+    MenuGames,
+    MenuMaps,
+    MenuLobby,
+    MenuGame,
+    /// The chat rooms: the site's; `{name}`: a map's, a game's.
+    ChatGlobal,
+    ChatMap,
+    ChatGame,
+    NotInGame,
+    SignOut,
+    NotSignedIn,
 }
 
 /// The system's language (its first preferred), lowercase: `ru`, `en-us` ...
@@ -138,6 +151,17 @@ pub fn t(k: Key) -> &'static str {
         Key::Fixed => ("Fixed settings", "Без выбора"),
         Key::NoMaps => ("No maps on the site.", "На сайте нет карт."),
         Key::Team => ("Team {n}", "Команда {n}"),
+        Key::SignInToChat => ("Sign in to chat.", "Чтобы писать в чат, войдите на сайт."),
+        Key::MenuGames => ("Games", "Игры"),
+        Key::MenuMaps => ("Maps", "Карты"),
+        Key::MenuLobby => ("Lobby", "Лобби"),
+        Key::MenuGame => ("Warcraft III", "Warcraft III"),
+        Key::ChatGlobal => ("Everyone", "Общий"),
+        Key::ChatMap => ("Map: {name}", "Карта: {name}"),
+        Key::ChatGame => ("Game: {name}", "Игра: {name}"),
+        Key::NotInGame => ("Not in a game: join one, or host a map.", "Вы не в игре: войдите в игру или создайте свою из карты."),
+        Key::SignOut => ("Sign out", "Выйти"),
+        Key::NotSignedIn => ("Not signed in", "Вход не выполнен"),
     };
     if russian() { ru } else { en }
 }

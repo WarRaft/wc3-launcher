@@ -1,9 +1,13 @@
-//! AppKit: a window of fixed size laid out by hand, the folder chosen by
-//! an `NSOpenPanel`. On the left the site's games and the maps to host
-//! (tables); on the right the joined game's lobby as the game's own has
-//! it: a row a slot (its colour; its player, or open, closed, a
-//! computer; team, colour, race, handicap: pop-ups, enabled for what
-//! this player may change), the chat, Start. Drawn again from the lobby
+//! AppKit: one window in three columns, as the system's Settings. On the
+//! left (a sidebar) the user (Sign in, Sign out) and the menu: Games
+//! (the site's), Maps (to host), Lobby (the joined game's, as the
+//! game's own lobby: a row a slot), Warcraft III (the folder, Play). In
+//! the middle the menu's page. On the right the chat: its room chosen
+//! (everyone's, the map's, the game's), its lines, a line to say. When the
+//! game starts the window is the game and the chat beside it: one goes on
+//! chatting in the game.
+//!
+//! Laid out by hand (a window of fixed size); drawn again from the lobby
 //! on a timer.
 
 use crate::lobby::{Hosted, Lobby, Room, SiteMap};
@@ -13,42 +17,98 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSControlSize, NSFont, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSTableColumn, NSTableView, NSTableViewDataSource, NSTextField, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSControlSize, NSFont, NSLineBreakMode,
+    NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSControlTextEditingDelegate, NSTableViewStyle, NSImage, NSImageView, NSTextField, NSTextView, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{MainThreadMarker, NSIndexSet, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer};
 use std::cell::{Cell, OnceCell, RefCell};
 
+/// The window's size, its columns' widths.
+const W: f64 = 1200.0;
+const H: f64 = 720.0;
+const SIDE: f64 = 230.0;
+const CHAT: f64 = 380.0;
+const MID: f64 = W - SIDE - CHAT;
+
+/// The menu's pages.
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Games,
+    Maps,
+    Lobby,
+    Game,
+}
+const PAGES: [Page; 4] = [Page::Games, Page::Maps, Page::Lobby, Page::Game];
+
+impl Page {
+    /// Its icon (an SF Symbol) and colour, as the Settings' are.
+    fn icon(self) -> (&'static str, (f64, f64, f64)) {
+        match self {
+            Page::Games => ("gamecontroller.fill", (0.30, 0.55, 1.0)),
+            Page::Maps => ("map.fill", (0.25, 0.75, 0.40)),
+            Page::Lobby => ("person.3.fill", (1.0, 0.62, 0.15)),
+            Page::Game => ("gearshape.fill", (0.60, 0.60, 0.64)),
+        }
+    }
+
+    fn title(self) -> &'static str {
+        t(match self {
+            Page::Games => Key::MenuGames,
+            Page::Maps => Key::MenuMaps,
+            Page::Lobby => Key::MenuLobby,
+            Page::Game => Key::MenuGame,
+        })
+    }
+}
+
 #[derive(Default)]
 struct Ivars {
     window: OnceCell<Retained<NSWindow>>,
+    settings: RefCell<Settings>,
+    lobby: OnceCell<Lobby>,
+    // The side: the user, the menu, what was done last.
+    user: OnceCell<Retained<NSTextField>>,
+    sign_in: OnceCell<Retained<NSButton>>,
+    menu: OnceCell<Retained<NSTableView>>,
+    said: OnceCell<Retained<NSTextField>>,
+    pages: RefCell<Vec<Retained<NSView>>>,
+    page: Cell<usize>,
+    // Games.
+    games: OnceCell<Retained<NSTableView>>,
+    join: OnceCell<Retained<NSButton>>,
+    // Maps.
+    maps: OnceCell<Retained<NSTableView>>,
+    map_about: OnceCell<Retained<NSTextField>>,
+    host: OnceCell<Retained<NSButton>>,
+    // Lobby: the joined game's name, its map (the countdown), its slots.
+    room: OnceCell<Retained<NSTextField>>,
+    room_map: OnceCell<Retained<NSTextField>>,
+    not_in: OnceCell<Retained<NSTextField>>,
+    start: OnceCell<Retained<NSButton>>,
+    leave: OnceCell<Retained<NSButton>>,
+    rows: RefCell<Vec<Row>>,
+    // Warcraft III: the folder, what's there, Play.
     path: OnceCell<Retained<NSTextField>>,
     status: OnceCell<Retained<NSTextField>>,
     play: OnceCell<Retained<NSButton>>,
-    settings: RefCell<Settings>,
-    lobby: OnceCell<Lobby>,
-    games_label: OnceCell<Retained<NSTextField>>,
-    games: OnceCell<Retained<NSTableView>>,
-    maps: OnceCell<Retained<NSTableView>>,
-    /// The chosen map's name, players and description.
-    map_about: OnceCell<Retained<NSTextField>>,
-    join: OnceCell<Retained<NSButton>>,
-    host: OnceCell<Retained<NSButton>>,
-    start: OnceCell<Retained<NSButton>>,
-    user: OnceCell<Retained<NSTextField>>,
-    sign_in: OnceCell<Retained<NSButton>>,
-    said: OnceCell<Retained<NSTextField>>,
-    /// The joined game's name and map; its slots; its chat.
-    room: OnceCell<Retained<NSTextField>>,
-    rows: RefCell<Vec<Row>>,
-    chat_log: OnceCell<Retained<NSTextField>>,
+    // The chat: its column (moved beside the game), room, lines, line.
+    chat_column: OnceCell<Retained<NSView>>,
+    chat_rooms: OnceCell<Retained<NSPopUpButton>>,
+    chat_log: OnceCell<Retained<NSTextView>>,
     chat: OnceCell<Retained<NSTextField>>,
     say: OnceCell<Retained<NSButton>>,
-    /// The lobby's view last drawn, what its tables and slots show.
+    room_ids: RefCell<Vec<String>>,
+    chat_drawn: RefCell<(String, usize, String)>,
+    /// The lobby's view last drawn, what its tables and slots show; the
+    /// game joined last drawn.
     drawn: Cell<u64>,
     game_list: RefCell<Vec<Hosted>>,
     map_list: RefCell<Vec<SiteMap>>,
     room_drawn: RefCell<Option<Room>>,
+    joined_drawn: RefCell<Option<String>>,
+    /// The game's view (the keys given back to it after a line is said).
+    game_view: OnceCell<Retained<NSView>>,
     /// The game asked for, started by a timer of its own (the lobby's
     /// keeps going while the game runs).
     asked: RefCell<Option<crate::game::Asked>>,
@@ -116,7 +176,14 @@ define_class!(
         #[unsafe(method(numberOfRowsInTableView:))]
         fn rows_in(&self, table: &NSTableView) -> NSInteger {
             let iv = self.ivars();
-            if iv.games.get().is_some_and(|g| std::ptr::eq(&**g, table)) { iv.game_list.borrow().len() as NSInteger } else { iv.map_list.borrow().len() as NSInteger }
+            let is = |c: &OnceCell<Retained<NSTableView>>| c.get().is_some_and(|g| std::ptr::eq(&**g, table));
+            if is(&iv.menu) {
+                PAGES.len() as NSInteger
+            } else if is(&iv.games) {
+                iv.game_list.borrow().len() as NSInteger
+            } else {
+                iv.map_list.borrow().len() as NSInteger
+            }
         }
 
         #[unsafe(method_id(tableView:objectValueForTableColumn:row:))]
@@ -126,6 +193,15 @@ define_class!(
         }
     }
 
+    unsafe impl NSControlTextEditingDelegate for Launcher {}
+
+    /// The menu's rows: an icon and the page's name.
+    unsafe impl NSTableViewDelegate for Launcher {
+        #[unsafe(method_id(tableView:viewForTableColumn:row:))]
+        fn view_for(&self, _: &NSTableView, _: Option<&NSTableColumn>, row: NSInteger) -> Option<Retained<NSView>> {
+            usize::try_from(row).ok().and_then(|r| PAGES.get(r)).map(|p| menu_row(*p, self.mtm()))
+        }
+    }
 
     unsafe impl NSWindowDelegate for Launcher {
         /// Closed while the game runs: the game asked (in a game it asks
@@ -178,23 +254,23 @@ define_class!(
 
         #[unsafe(method(tick:))]
         fn tick(&self, _: Option<&AnyObject>) {
-            if crate::game::running() {
-                return;
-            }
-            if let Some(a) = crate::game::asked() {
-                *self.ivars().asked.borrow_mut() = Some(a);
-                // SAFETY: the target outlives the timer (the application's delegate).
-                unsafe {
-                    let _ = NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(0.0, self, sel!(startGame:), None, false);
+            if !crate::game::running() {
+                if let Some(a) = crate::game::asked() {
+                    *self.ivars().asked.borrow_mut() = Some(a);
+                    // SAFETY: the target outlives the timer (the application's delegate).
+                    unsafe {
+                        let _ = NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(0.0, self, sel!(startGame:), None, false);
+                    }
                 }
             }
+            // The chat beside the game drawn while it runs too.
             self.draw_lobby();
         }
 
-        /// The game in the window: the window the game's size (4:3, three
-        /// quarters of the screen's height), the lobby's views gone, a view
-        /// for the game (a layer for views over it later). A lobby's game
-        /// is black and silent till its loading screen (wc3-run's own).
+        /// The game in the window, the chat beside it: the game's view
+        /// its size (4:3, three quarters of the screen's height), the
+        /// chat's column on its right; the menu's pages gone. A lobby's
+        /// game is black and silent till its loading screen (wc3-run's own).
         #[unsafe(method(startGame:))]
         fn start_game(&self, _: Option<&AnyObject>) {
             let Some(a) = self.ivars().asked.borrow_mut().take() else { return };
@@ -203,16 +279,33 @@ define_class!(
             let screen = objc2_app_kit::NSScreen::mainScreen(mtm).map(|s| s.visibleFrame().size.height).unwrap_or(900.0);
             let h = (screen * 0.75 / 8.0).round() * 8.0;
             let w = (h * 4.0 / 3.0).round();
-            window.setContentSize(NSSize::new(w, h));
+            // The title bar the window's own again (the game under none of it).
+            window.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable);
+            window.setTitlebarAppearsTransparent(false);
+            window.setTitleVisibility(NSWindowTitleVisibility::Visible);
+            window.setContentSize(NSSize::new(w + CHAT, h));
             window.center();
-            let content = objc2_app_kit::NSView::initWithFrame(objc2_app_kit::NSView::alloc(mtm), rect(0.0, 0.0, w, h));
+            let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, w + CHAT, h));
             content.setWantsLayer(true);
-            let view = objc2_app_kit::NSView::initWithFrame(objc2_app_kit::NSView::alloc(mtm), rect(0.0, 0.0, w, h));
+            let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, w, h));
             content.addSubview(&view);
+            let chat = self.ivars().chat_column.get().unwrap();
+            chat.removeFromSuperview();
+            chat.setFrame(rect(w, 0.0, CHAT, h));
+            content.addSubview(chat);
             window.setContentView(Some(&content));
             window.makeKeyAndOrderFront(None);
+            let _ = self.ivars().game_view.set(view.clone());
             let ptr = Retained::into_raw(view) as *mut std::ffi::c_void;
             crate::game::run(a, ptr);
+        }
+
+        /// A page of the menu chosen.
+        #[unsafe(method(pickPage:))]
+        fn pick_page(&self, _: Option<&AnyObject>) {
+            if let Ok(i) = usize::try_from(self.ivars().menu.get().unwrap().selectedRow()) {
+                self.show_page(i);
+            }
         }
 
         #[unsafe(method(join:))]
@@ -230,6 +323,11 @@ define_class!(
             }
         }
 
+        #[unsafe(method(leave:))]
+        fn leave(&self, _: Option<&AnyObject>) {
+            self.ivars().lobby.get().unwrap().leave();
+        }
+
         #[unsafe(method(host:))]
         fn host(&self, _: Option<&AnyObject>) {
             let iv = self.ivars();
@@ -241,11 +339,13 @@ define_class!(
             }
         }
 
-        /// A map chosen: what it is, whether Host can.
+        /// A map chosen: what it is, whether Host can, its chat offered.
         #[unsafe(method(pickMap:))]
         fn pick_map(&self, _: Option<&AnyObject>) {
             self.about_map();
-            self.buttons(&self.ivars().lobby.get().unwrap().view());
+            let v = self.ivars().lobby.get().unwrap().view();
+            self.buttons(&v);
+            self.draw_rooms(&v);
         }
 
         #[unsafe(method(pickGame:))]
@@ -294,19 +394,61 @@ define_class!(
             self.ivars().lobby.get().unwrap().start_mine();
         }
 
+        /// A chat room chosen.
+        #[unsafe(method(pickRoom:))]
+        fn pick_room(&self, _: Option<&AnyObject>) {
+            let iv = self.ivars();
+            let i = usize::try_from(iv.chat_rooms.get().unwrap().indexOfSelectedItem()).ok();
+            let ids = iv.room_ids.borrow().clone();
+            if let Some(room) = i.and_then(|i| ids.get(i)) {
+                iv.lobby.get().unwrap().chat_rooms(&ids, room);
+                self.draw_lobby();
+            }
+        }
+
         #[unsafe(method(say:))]
         fn say(&self, _: Option<&AnyObject>) {
             let chat = self.ivars().chat.get().unwrap();
-            self.ivars().lobby.get().unwrap().say_in_lobby(&chat.stringValue().to_string());
+            self.ivars().lobby.get().unwrap().chat_say(&chat.stringValue().to_string());
             chat.setStringValue(&NSString::from_str(""));
+            // In the game: Enter said the line, the keys the game's again.
+            if let (true, Some(v)) = (crate::game::running(), self.ivars().game_view.get()) {
+                self.ivars().window.get().unwrap().makeFirstResponder(Some(v));
+            }
         }
 
         #[unsafe(method(signIn:))]
         fn sign_in(&self, _: Option<&AnyObject>) {
-            self.ivars().lobby.get().unwrap().sign_in();
+            let lobby = self.ivars().lobby.get().unwrap();
+            if lobby.view().user.is_some() { lobby.sign_out() } else { lobby.sign_in() }
         }
     }
 );
+
+/// A row of the menu: a rounded square of the page's colour with its
+/// icon in white, its name.
+fn menu_row(page: Page, mtm: MainThreadMarker) -> Retained<NSView> {
+    let row = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, SIDE - 40.0, 30.0));
+    let (symbol, (r, g, b)) = page.icon();
+    let square = NSBox::new(mtm);
+    square.setBoxType(NSBoxType::Custom);
+    square.setBorderWidth(0.0);
+    square.setCornerRadius(5.0);
+    square.setFillColor(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0));
+    square.setFrame(rect(4.0, 4.0, 22.0, 22.0));
+    row.addSubview(&square);
+    if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), None) {
+        let icon = NSImageView::imageViewWithImage(&image, mtm);
+        icon.setContentTintColor(Some(&NSColor::whiteColor()));
+        icon.setFrame(rect(7.0, 7.0, 16.0, 16.0));
+        row.addSubview(&icon);
+    }
+    let name = NSTextField::labelWithString(&NSString::from_str(page.title()), mtm);
+    name.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+    name.setFrame(rect(34.0, 6.0, SIDE - 80.0, 18.0));
+    row.addSubview(&name);
+    row
+}
 
 /// A pop-up's items made again (titles alike kept: items of its menu,
 /// not titles it would merge), the one at `keep` selected.
@@ -328,67 +470,51 @@ impl Launcher {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// The window: the folder's row, the status, Play; under them the
-    /// site's games and maps (left), the joined game's lobby (right).
+    /// The window: the side (the user, the menu), the menu's pages, the chat.
     fn build(&self) {
         let mtm = self.mtm();
-        let (w, h) = (1000.0, 680.0);
         // SAFETY: not released when closed (set below).
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
-                rect(0.0, 0.0, w, h),
-                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable,
+                rect(0.0, 0.0, W, H),
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::FullSizeContentView,
                 NSBackingStoreType::Buffered,
                 false,
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(t(Key::Title)));
+        window.setTitlebarAppearsTransparent(true);
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         let view = window.contentView().unwrap();
-        let label = |s: &str, frame: NSRect| {
+
+        let label = |parent: &NSView, s: &str, frame: NSRect| {
             let l = NSTextField::labelWithString(&NSString::from_str(s), mtm);
             l.setFrame(frame);
-            view.addSubview(&l);
+            parent.addSubview(&l);
             l
         };
-        let wrapping = |frame: NSRect| {
+        let wrapping = |parent: &NSView, frame: NSRect| {
             let l = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
             l.setFrame(frame);
             l.setSelectable(true);
-            view.addSubview(&l);
+            parent.addSubview(&l);
             l
         };
-        let button = |k: Key, action, x: f64, y: f64| {
+        let button = |parent: &NSView, k: Key, action, frame: NSRect| {
             let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(t(k)), Some(self), Some(action), mtm) };
-            b.setFrame(rect(x, y, 110.0, 30.0));
-            view.addSubview(&b);
+            b.setFrame(frame);
+            parent.addSubview(&b);
             b
         };
-        let right = w - 130.0;
-
-        // The game's folder, what's there, Play.
-        label(t(Key::Folder), rect(20.0, h - 44.0, 100.0, 20.0));
-        let path = label("", rect(120.0, h - 44.0, w - 260.0, 20.0));
-        path.setSelectable(true);
-        path.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-        button(Key::Choose, sel!(choose:), right, h - 50.0);
-        let status = wrapping(rect(20.0, h - 96.0, w - 160.0, 40.0));
-        let play = button(Key::Play, sel!(play:), right, h - 90.0);
-        play.setKeyEquivalent(&NSString::from_str("\r"));
-        let sep = NSBox::new(mtm);
-        sep.setBoxType(NSBoxType::Separator);
-        sep.setFrame(rect(20.0, h - 110.0, w - 40.0, 1.0));
-        view.addSubview(&sep);
-
-        // Who's signed in; what was done last (the sign-in page's address
-        // copied from it).
-        let user = label("", rect(20.0, h - 140.0, 320.0, 20.0));
-        let sign_in = button(Key::SignIn, sel!(signIn:), 350.0, h - 146.0);
-        let said = wrapping(rect(480.0, h - 176.0, w - 500.0, 56.0));
-
-        // The site's games, and its maps to host.
-        let table = |frame: NSRect, cols: &[(&str, Key, f64)], action| {
+        let title = |parent: &NSView, s: &str| {
+            let l = label(parent, s, rect(24.0, H - 70.0, MID - 48.0, 30.0));
+            l.setFont(Some(&NSFont::boldSystemFontOfSize(22.0)));
+            l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            l
+        };
+        let table = |parent: &NSView, frame: NSRect, cols: &[(&str, Key, f64)], action| {
             let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
             scroll.setHasVerticalScroller(true);
             scroll.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
@@ -400,9 +526,8 @@ impl Launcher {
                 tv.addTableColumn(&c);
             }
             tv.setUsesAlternatingRowBackgroundColors(true);
-            // The columns shrunk alike into the table's width.
-            tv.setColumnAutoresizingStyle(objc2_app_kit::NSTableViewColumnAutoresizingStyle::UniformColumnAutoresizingStyle);
-            tv.sizeToFit();
+            // The last column takes what's left of the table's width.
+            tv.sizeLastColumnToFit();
             // SAFETY: the data source and target outlive the table (the application's delegate).
             unsafe {
                 tv.setDataSource(Some(ProtocolObject::from_ref(self)));
@@ -410,32 +535,88 @@ impl Launcher {
                 tv.setAction(Some(action));
             }
             scroll.setDocumentView(Some(&tv));
-            view.addSubview(&scroll);
+            parent.addSubview(&scroll);
             tv
         };
-        let games_label = label(t(Key::Games), rect(20.0, 474.0, 320.0, 20.0));
-        let join = button(Key::Join, sel!(join:), 350.0, 468.0);
+        let page = || {
+            let p = NSView::initWithFrame(NSView::alloc(mtm), rect(SIDE, 0.0, MID, H));
+            p.setHidden(true);
+            view.addSubview(&p);
+            p
+        };
+
+        // The side: the user, Sign in (out), the menu, what was done last.
+        let side = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), rect(0.0, 0.0, SIDE, H));
+        side.setMaterial(NSVisualEffectMaterial::Sidebar);
+        side.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        side.setState(NSVisualEffectState::FollowsWindowActiveState);
+        view.addSubview(&side);
+        let user = label(&side, "", rect(20.0, H - 84.0, SIDE - 40.0, 22.0));
+        user.setFont(Some(&NSFont::boldSystemFontOfSize(15.0)));
+        user.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        let sign_in = button(&side, Key::SignIn, sel!(signIn:), rect(14.0, H - 120.0, SIDE - 28.0, 30.0));
+        let menu_scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(8.0, 130.0, SIDE - 16.0, H - 270.0));
+        menu_scroll.setDrawsBackground(false);
+        menu_scroll.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
+        let menu = NSTableView::initWithFrame(NSTableView::alloc(mtm), rect(0.0, 0.0, SIDE - 16.0, H - 270.0));
+        menu.setStyle(NSTableViewStyle::SourceList);
+        menu.setHeaderView(None);
+        menu.setRowHeight(34.0);
+        menu.setBackgroundColor(&NSColor::clearColor());
+        menu.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
+        menu.addTableColumn(&NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &NSString::from_str("page")));
+        menu.sizeLastColumnToFit();
+        // SAFETY: the data source and target outlive the table.
+        unsafe {
+            menu.setDataSource(Some(ProtocolObject::from_ref(self)));
+            menu.setDelegate(Some(ProtocolObject::from_ref(self)));
+            menu.setTarget(Some(self));
+            menu.setAction(Some(sel!(pickPage:)));
+        }
+        menu_scroll.setDocumentView(Some(&menu));
+        side.addSubview(&menu_scroll);
+        let said = wrapping(&side, rect(16.0, 12.0, SIDE - 32.0, 110.0));
+        said.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
+        said.setTextColor(Some(&NSColor::secondaryLabelColor()));
+
+        // Games.
+        let games_page = page();
+        title(&games_page, Page::Games.title());
         let games = table(
-            rect(20.0, 312.0, 440.0, 152.0),
-            &[("game", Key::ColGame, 116.0), ("map", Key::ColMap, 108.0), ("host", Key::ColHost, 76.0), ("players", Key::ColPlayers, 52.0), ("state", Key::ColState, 52.0)],
+            &games_page,
+            rect(24.0, 64.0, MID - 48.0, H - 150.0),
+            &[("game", Key::ColGame, 150.0), ("map", Key::ColMap, 130.0), ("host", Key::ColHost, 90.0), ("players", Key::ColPlayers, 60.0), ("state", Key::ColState, 60.0)],
             sel!(pickGame:),
         );
         // SAFETY: the target outlives the table.
         unsafe { games.setDoubleAction(Some(sel!(join:))) };
-        label(t(Key::Maps), rect(20.0, 282.0, 320.0, 20.0));
-        let host = button(Key::Host, sel!(host:), 350.0, 276.0);
-        let maps =
-            table(rect(20.0, 100.0, 440.0, 170.0), &[("map", Key::ColMap, 164.0), ("type", Key::ColType, 100.0), ("players", Key::ColPlayers, 52.0), ("author", Key::ColAuthor, 88.0)], sel!(pickMap:));
-        let map_about = wrapping(rect(20.0, 10.0, 440.0, 84.0));
+        let join = button(&games_page, Key::Join, sel!(join:), rect(MID - 144.0, 16.0, 120.0, 32.0));
 
-        // The joined game's lobby: its name and map, Start, its slots, the chat.
-        let room = label("", rect(480.0, 474.0, w - 620.0, 20.0));
-        room.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        let start = button(Key::Start, sel!(start:), right, 468.0);
+        // Maps.
+        let maps_page = page();
+        title(&maps_page, Page::Maps.title());
+        let maps = table(
+            &maps_page,
+            rect(24.0, 280.0, MID - 48.0, H - 366.0),
+            &[("map", Key::ColMap, 190.0), ("type", Key::ColType, 110.0), ("players", Key::ColPlayers, 60.0), ("author", Key::ColAuthor, 110.0)],
+            sel!(pickMap:),
+        );
+        let map_about = wrapping(&maps_page, rect(24.0, 64.0, MID - 48.0, 200.0));
+        let host = button(&maps_page, Key::Host, sel!(host:), rect(MID - 144.0, 16.0, 120.0, 32.0));
+
+        // Lobby.
+        let lobby_page = page();
+        let room = title(&lobby_page, "");
+        let room_map = label(&lobby_page, "", rect(24.0, H - 94.0, MID - 48.0, 20.0));
+        room_map.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        let not_in = wrapping(&lobby_page, rect(24.0, H - 140.0, MID - 48.0, 60.0));
+        not_in.setStringValue(&NSString::from_str(t(Key::NotInGame)));
+        let start = button(&lobby_page, Key::Start, sel!(start:), rect(MID - 144.0, 16.0, 120.0, 32.0));
+        let leave = button(&lobby_page, Key::Leave, sel!(leave:), rect(MID - 272.0, 16.0, 120.0, 32.0));
         let small = NSFont::systemFontOfSize(NSFont::smallSystemFontSize());
         let mut rows = Vec::new();
         for i in 0..ROWS {
-            let y = 440.0 - i as f64 * 26.0;
+            let y = H - 140.0 - i as f64 * 30.0;
             let popup = |x: f64, width: f64, action| {
                 let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(x, y, width, 24.0), false);
                 p.setControlSize(NSControlSize::Small);
@@ -447,57 +628,106 @@ impl Launcher {
                     p.setAction(Some(action));
                 }
                 p.setHidden(true);
-                view.addSubview(&p);
+                lobby_page.addSubview(&p);
                 p
             };
             let swatch = NSBox::new(mtm);
             swatch.setBoxType(NSBoxType::Custom);
             swatch.setBorderWidth(0.0);
             swatch.setCornerRadius(3.0);
-            swatch.setFrame(rect(480.0, y + 5.0, 12.0, 14.0));
+            swatch.setFrame(rect(24.0, y + 5.0, 12.0, 14.0));
             swatch.setHidden(true);
-            view.addSubview(&swatch);
+            lobby_page.addSubview(&swatch);
             rows.push(Row {
                 swatch,
-                who: popup(496.0, 136.0, sel!(slotWho:)),
-                team: popup(634.0, 92.0, sel!(slotTeam:)),
-                color: popup(728.0, 96.0, sel!(slotColor:)),
-                race: popup(826.0, 92.0, sel!(slotRace:)),
-                handicap: popup(920.0, 64.0, sel!(slotHandicap:)),
+                who: popup(42.0, 150.0, sel!(slotWho:)),
+                team: popup(196.0, 100.0, sel!(slotTeam:)),
+                color: popup(300.0, 104.0, sel!(slotColor:)),
+                race: popup(408.0, 100.0, sel!(slotRace:)),
+                handicap: popup(512.0, 66.0, sel!(slotHandicap:)),
                 whos: Vec::new(),
             });
         }
-        let chat_log = wrapping(rect(480.0, 52.0, w - 500.0, 96.0));
+
+        // Warcraft III: the folder, what's there, Play.
+        let game_page = page();
+        title(&game_page, t(Key::MenuGame));
+        label(&game_page, t(Key::Folder), rect(24.0, H - 110.0, MID - 48.0, 20.0));
+        let path = label(&game_page, "", rect(24.0, H - 134.0, MID - 48.0, 20.0));
+        path.setSelectable(true);
+        path.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        button(&game_page, Key::Choose, sel!(choose:), rect(18.0, H - 174.0, 130.0, 32.0));
+        let status = wrapping(&game_page, rect(24.0, H - 240.0, MID - 48.0, 50.0));
+        let play = button(&game_page, Key::Play, sel!(play:), rect(18.0, H - 284.0, 130.0, 32.0));
+
+        // The chat: its own column (beside the game later).
+        let column = NSView::initWithFrame(NSView::alloc(mtm), rect(W - CHAT, 0.0, CHAT, H));
+        view.addSubview(&column);
+        let line = NSBox::new(mtm);
+        line.setBoxType(NSBoxType::Separator);
+        line.setFrame(rect(0.0, 0.0, 1.0, H));
+        line.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        column.addSubview(&line);
+        let rooms = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(14.0, H - 76.0, CHAT - 30.0, 28.0), false);
+        rooms.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        // SAFETY: the target outlives the pop-up.
+        unsafe {
+            rooms.setTarget(Some(self));
+            rooms.setAction(Some(sel!(pickRoom:)));
+        }
+        column.addSubview(&rooms);
+        let log_scroll = NSTextView::scrollableTextView(mtm);
+        log_scroll.setFrame(rect(16.0, 52.0, CHAT - 32.0, H - 136.0));
+        log_scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        log_scroll.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
+        let log = log_scroll.documentView().unwrap().downcast::<NSTextView>().expect("a text view");
+        log.setEditable(false);
+        log.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        log.setTextContainerInset(NSSize::new(4.0, 6.0));
+        column.addSubview(&log_scroll);
         let chat = NSTextField::new(mtm);
-        chat.setFrame(rect(480.0, 16.0, w - 620.0, 24.0));
+        chat.setFrame(rect(16.0, 16.0, CHAT - 130.0, 24.0));
         unsafe { chat.setTarget(Some(self)) };
         unsafe { chat.setAction(Some(sel!(say:))) };
-        view.addSubview(&chat);
-        let say = button(Key::Say, sel!(say:), right, 12.0);
+        column.addSubview(&chat);
+        let say = button(&column, Key::Say, sel!(say:), rect(CHAT - 108.0, 12.0, 92.0, 32.0));
 
         window.center();
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         window.makeKeyAndOrderFront(None);
         let iv = self.ivars();
-        let _ = (iv.window.set(window), iv.path.set(path), iv.status.set(status), iv.play.set(play));
-        let _ = iv.games_label.set(games_label);
-        let _ = (iv.games.set(games), iv.maps.set(maps), iv.map_about.set(map_about), iv.join.set(join), iv.host.set(host), iv.start.set(start));
-        let _ = (iv.user.set(user), iv.sign_in.set(sign_in), iv.said.set(said));
-        let _ = (iv.room.set(room), iv.chat_log.set(chat_log), iv.chat.set(chat), iv.say.set(say));
+        let _ = (iv.window.set(window), iv.user.set(user), iv.sign_in.set(sign_in), iv.menu.set(menu), iv.said.set(said));
+        *iv.pages.borrow_mut() = vec![games_page, maps_page, lobby_page, game_page];
+        let _ = (iv.games.set(games), iv.join.set(join), iv.maps.set(maps), iv.map_about.set(map_about), iv.host.set(host));
+        let _ = (iv.room.set(room), iv.room_map.set(room_map), iv.not_in.set(not_in), iv.start.set(start), iv.leave.set(leave));
         *iv.rows.borrow_mut() = rows;
+        let _ = (iv.path.set(path), iv.status.set(status), iv.play.set(play));
+        let _ = (iv.chat_column.set(column), iv.chat_rooms.set(rooms), iv.chat_log.set(log), iv.chat.set(chat), iv.say.set(say));
         let _ = iv.lobby.set(Lobby::start(iv.settings.borrow().token.clone()));
+        iv.menu.get().unwrap().reloadData();
+        self.show_page(0);
         self.show();
         self.draw_lobby();
         // SAFETY: the target outlives the timer (the application's delegate).
         unsafe {
-            let _ = NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(0.5, self, sel!(tick:), None, true);
+            let _ = NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(0.25, self, sel!(tick:), None, true);
         }
 
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-        app.setMainMenu(Some(&menu(mtm)));
+        app.setMainMenu(Some(&menu_bar(mtm)));
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
+    }
+
+    /// The menu's page `i` shown, chosen in the menu.
+    fn show_page(&self, i: usize) {
+        let iv = self.ivars();
+        iv.page.set(i);
+        for (j, p) in iv.pages.borrow().iter().enumerate() {
+            p.setHidden(j != i);
+        }
+        select(iv.menu.get().unwrap(), Some(i));
     }
 
     /// The folder, what's there, whether Play can.
@@ -510,12 +740,16 @@ impl Launcher {
         iv.play.get().unwrap().setEnabled(ready);
     }
 
-    /// A table's cell: a game's, a map's.
+    /// A table's cell: the menu's, a game's, a map's.
     fn cell_text(&self, table: &NSTableView, column: &NSTableColumn, row: NSInteger) -> Option<String> {
         let iv = self.ivars();
         let col = column.identifier().to_string();
         let row = usize::try_from(row).ok()?;
-        let text = if iv.games.get().is_some_and(|g| std::ptr::eq(&**g, table)) {
+        let is = |c: &OnceCell<Retained<NSTableView>>| c.get().is_some_and(|g| std::ptr::eq(&**g, table));
+        if is(&iv.menu) {
+            return PAGES.get(row).map(|p| p.title().to_string());
+        }
+        let text = if is(&iv.games) {
             let list = iv.game_list.borrow();
             let g = list.get(row)?;
             match col.as_str() {
@@ -544,9 +778,7 @@ impl Launcher {
     /// pop-up's item made its value.
     fn slot_set(&self, sender: Option<&NSPopUpButton>, what: &str, value: impl Fn(usize) -> serde_json::Value) {
         let Some(p) = sender else { return };
-        let Ok(i) = usize::try_from(p.indexOfSelectedItem()) else {
-            return;
-        };
+        let Ok(i) = usize::try_from(p.indexOfSelectedItem()) else { return };
         // Drawn again from the site's answer (a choice refused put back).
         *self.ivars().room_drawn.borrow_mut() = None;
         self.ivars().lobby.get().unwrap().set_slot(p.tag() as usize, what, value(i));
@@ -574,18 +806,6 @@ fn items(popup: &NSPopUpButton, items: &[String], at: Option<usize>, mtm: MainTh
     }
 }
 
-/// The lobby's countdown and the chat's last lines.
-fn chat_text(r: &Room) -> String {
-    let mut out = Vec::new();
-    match r.lobby.as_str() {
-        "countdown" => out.push(t(Key::StartsIn).replace("{n}", &r.left.to_string())),
-        "go" => out.push(t(Key::GameStarting).to_string()),
-        _ => {}
-    }
-    out.extend(r.chat.iter().rev().take(6).rev().cloned());
-    out.join("\n")
-}
-
 impl Launcher {
     /// The lobby as it is now, if it changed.
     fn draw_lobby(&self) {
@@ -597,6 +817,14 @@ impl Launcher {
         iv.drawn.set(v.version);
         let set = |f: &NSTextField, s: &str| f.setStringValue(&NSString::from_str(s));
 
+        // Joined (hosted, or joined): its lobby shown, its chat.
+        if *iv.joined_drawn.borrow() != v.joined {
+            *iv.joined_drawn.borrow_mut() = v.joined.clone();
+            if v.joined.is_some() {
+                self.show_page(2);
+            }
+        }
+
         let games = iv.games.get().unwrap();
         let chosen = usize::try_from(games.selectedRow()).ok().and_then(|i| iv.game_list.borrow().get(i).map(|g| g.id.clone()));
         let chosen = v.joined.clone().or(chosen);
@@ -606,8 +834,6 @@ impl Launcher {
         }
         select(games, chosen.and_then(|c| v.games.iter().position(|g| g.id == c)));
         games.setEnabled(v.joined.is_none());
-        let none = if v.games.is_empty() { format!(" {}", t(Key::NoGames)) } else { String::new() };
-        set(iv.games_label.get().unwrap(), &format!("{}{none}", t(Key::Games)));
 
         if *iv.map_list.borrow() != v.maps {
             let maps = iv.maps.get().unwrap();
@@ -620,11 +846,10 @@ impl Launcher {
 
         self.buttons(&v);
         self.draw_room(v.room.as_ref());
-        let open = v.room.as_ref().is_some_and(|r| r.lobby == "open");
-        iv.chat.get().unwrap().setEnabled(open);
-        iv.say.get().unwrap().setEnabled(open);
-        set(iv.user.get().unwrap(), &v.user.as_deref().map(|n| t(Key::SignedInAs).replace("{name}", n)).unwrap_or_default());
-        iv.sign_in.get().unwrap().setHidden(v.user.is_some());
+        self.draw_rooms(&v);
+        self.draw_chat(&v);
+        set(iv.user.get().unwrap(), v.user.as_deref().unwrap_or(t(Key::NotSignedIn)));
+        iv.sign_in.get().unwrap().setTitle(&NSString::from_str(t(if v.user.is_some() { Key::SignOut } else { Key::SignIn })));
         set(iv.said.get().unwrap(), &v.said);
     }
 
@@ -636,6 +861,7 @@ impl Launcher {
         join.setEnabled(v.joined.is_some() || iv.games.get().unwrap().selectedRow() >= 0);
         iv.host.get().unwrap().setEnabled(v.user.is_some() && v.mine.is_none() && iv.maps.get().unwrap().selectedRow() >= 0);
         iv.start.get().unwrap().setEnabled(v.room.as_ref().is_some_and(|r| r.owner && r.lobby == "open"));
+        iv.leave.get().unwrap().setHidden(v.joined.is_none());
     }
 
     /// The chosen map: its name, type, players, description.
@@ -646,12 +872,68 @@ impl Launcher {
             Some(m) => {
                 let name = if m.map_name.is_empty() { &m.title } else { &m.map_name };
                 let size = format!("{:.1} MB", m.size as f64 / (1 << 20) as f64);
-                format!("{name} ({})\n{} · {}: {} · {size}\n{}", m.name, crate::text::layout_name(&m.layout), t(Key::ColPlayers), m.players, m.description)
+                format!("{name} ({})\n{} · {}: {} · {size}\n\n{}", m.name, crate::text::layout_name(&m.layout), t(Key::ColPlayers), m.players, m.description)
             }
             None if iv.map_list.borrow().is_empty() => t(Key::NoMaps).to_string(),
             None => String::new(),
         };
         iv.map_about.get().unwrap().setStringValue(&NSString::from_str(&text));
+    }
+
+    /// The chat's rooms offered: everyone's; the map's (the joined game's,
+    /// else the one chosen in Maps); the joined game's. The game's shown
+    /// when it's joined; one gone: everyone's.
+    fn draw_rooms(&self, v: &crate::lobby::View) {
+        let iv = self.ivars();
+        let maps = iv.map_list.borrow();
+        let joined = v.joined.as_ref().and_then(|id| v.games.iter().find(|g| g.id == *id));
+        let map = match joined {
+            Some(g) => maps.iter().find(|m| m.file == g.file),
+            None => usize::try_from(iv.maps.get().unwrap().selectedRow()).ok().and_then(|r| maps.get(r)),
+        };
+        let mut rooms = vec![("global".to_string(), t(Key::ChatGlobal).to_string())];
+        if let Some(m) = map {
+            let name = if m.map_name.is_empty() { &m.title } else { &m.map_name };
+            rooms.push((format!("map:{}", m.post), t(Key::ChatMap).replace("{name}", name)));
+        }
+        if let Some(id) = &v.joined {
+            let name = joined.map(|g| g.name.clone()).or_else(|| v.room.as_ref().map(|r| r.name.clone())).unwrap_or_default();
+            rooms.push((format!("game:{id}"), t(Key::ChatGame).replace("{name}", &name)));
+        }
+        drop(maps);
+        let ids: Vec<String> = rooms.iter().map(|(id, _)| id.clone()).collect();
+        let newly_joined = v.joined.as_ref().is_some_and(|id| !iv.room_ids.borrow().iter().any(|r| *r == format!("game:{id}")));
+        let shown = if newly_joined {
+            format!("game:{}", v.joined.as_ref().unwrap())
+        } else if ids.contains(&v.chat_room) {
+            v.chat_room.clone()
+        } else {
+            "global".to_string()
+        };
+        let titles: Vec<String> = rooms.iter().map(|(id, name)| match v.unread.get(id) {
+            Some(n) if *n > 0 && *id != shown => format!("{name} ({n})"),
+            _ => name.clone(),
+        }).collect();
+        items(iv.chat_rooms.get().unwrap(), &titles, ids.iter().position(|r| *r == shown), self.mtm());
+        *iv.room_ids.borrow_mut() = ids.clone();
+        iv.lobby.get().unwrap().chat_rooms(&ids, &shown);
+    }
+
+    /// The chat room's lines, if they changed (the last one in view).
+    fn draw_chat(&self, v: &crate::lobby::View) {
+        let iv = self.ivars();
+        let now = (v.chat_room.clone(), v.chat.len(), v.chat.last().map(|l| l.id.clone()).unwrap_or_default());
+        if *iv.chat_drawn.borrow() == now {
+            return;
+        }
+        *iv.chat_drawn.borrow_mut() = now;
+        let text: Vec<String> = v.chat.iter().map(|l| if l.name.is_empty() { l.text.clone() } else { format!("{}: {}", l.name, l.text) }).collect();
+        let log = iv.chat_log.get().unwrap();
+        log.setString(&NSString::from_str(&text.join("\n")));
+        // SAFETY: a responder's action, no sender.
+        unsafe {
+            let _: () = msg_send![&**log, scrollToEndOfDocument: None::<&AnyObject>];
+        }
     }
 
     /// The joined game's lobby: a row a slot, as the game's own lobby.
@@ -663,8 +945,14 @@ impl Launcher {
         }
         *iv.room_drawn.borrow_mut() = room.cloned();
         let mtm = self.mtm();
-        iv.room.get().unwrap().setStringValue(&NSString::from_str(&room.map(|r| format!("{} — {}", r.name, r.map)).unwrap_or_default()));
-        iv.chat_log.get().unwrap().setStringValue(&NSString::from_str(&room.map(chat_text).unwrap_or_default()));
+        iv.room.get().unwrap().setStringValue(&NSString::from_str(&room.map(|r| r.name.clone()).unwrap_or_else(|| t(Key::MenuLobby).to_string())));
+        let sub = room.map(|r| match r.lobby.as_str() {
+            "countdown" => format!("{} · {}", r.map, t(Key::StartsIn).replace("{n}", &r.left.to_string())),
+            "go" => format!("{} · {}", r.map, t(Key::GameStarting)),
+            _ => r.map.clone(),
+        });
+        iv.room_map.get().unwrap().setStringValue(&NSString::from_str(&sub.unwrap_or_default()));
+        iv.not_in.get().unwrap().setHidden(room.is_some());
         for (i, row) in iv.rows.borrow_mut().iter_mut().enumerate() {
             let slot = room.and_then(|r| r.slots.get(i).map(|s| (r, s)));
             let taken = slot.is_some_and(|(_, s)| s.kind == "player" || s.kind == "computer");
@@ -689,8 +977,7 @@ impl Launcher {
             let mut whos = vec![(Who::Same, now.clone())];
             if open && s.kind != "player" {
                 if r.owner {
-                    let kinds =
-                        [(Who::Open, t(Key::Open)), (Who::Closed, t(Key::Closed)), (Who::Computer(0), computer_name(0)), (Who::Computer(1), computer_name(1)), (Who::Computer(2), computer_name(2))];
+                    let kinds = [(Who::Open, t(Key::Open)), (Who::Closed, t(Key::Closed)), (Who::Computer(0), computer_name(0)), (Who::Computer(1), computer_name(1)), (Who::Computer(2), computer_name(2))];
                     whos.extend(kinds.into_iter().filter(|(_, l)| *l != now).map(|(w, l)| (w, l.to_string())));
                 }
                 if s.kind == "open" {
@@ -719,15 +1006,23 @@ impl Launcher {
     }
 }
 
-/// The application's menu: Quit (⌘Q).
-fn menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+/// The application's menu: Quit (⌘Q); Edit's keys for the chat's line
+/// (copy, paste, select all).
+fn menu_bar(mtm: MainThreadMarker) -> Retained<NSMenu> {
     let bar = NSMenu::new(mtm);
+    let item = |title: &str, action, key: &str| unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(action), &NSString::from_str(key)) };
     let app_item = NSMenuItem::new(mtm);
     let app_menu = NSMenu::new(mtm);
-    let quit = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str("Quit"), Some(sel!(terminate:)), &NSString::from_str("q")) };
-    app_menu.addItem(&quit);
+    app_menu.addItem(&item("Quit", sel!(terminate:), "q"));
     app_item.setSubmenu(Some(&app_menu));
     bar.addItem(&app_item);
+    let edit_item = NSMenuItem::new(mtm);
+    let edit = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Edit"));
+    for (title, action, key) in [("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"), ("Select All", sel!(selectAll:), "a")] {
+        edit.addItem(&item(title, action, key));
+    }
+    edit_item.setSubmenu(Some(&edit));
+    bar.addItem(&edit_item);
     bar
 }
 
