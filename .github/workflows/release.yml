@@ -50,6 +50,10 @@ jobs:
         with: { repository: WarRaft/blp-rs, path: blp-rs }
       - uses: actions/checkout@v7
         with: { repository: WarRaft/w3g-rs, path: w3g-rs }
+      - uses: actions/checkout@v7
+        with: { repository: WarRaft/jass-rs, path: jass-rs }
+      - uses: actions/checkout@v7
+        with: { repository: WarRaft/zinc-rs, path: zinc-rs }
       - run: brew install librsvg
         if: runner.os == 'macOS'
       - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libasound2-dev
