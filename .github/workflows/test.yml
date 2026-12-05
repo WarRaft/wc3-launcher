@@ -5,7 +5,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, windows-latest, ubuntu-latest]
+        runner: [macos-15-intel, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
