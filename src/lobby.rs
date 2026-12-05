@@ -100,12 +100,6 @@ fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Va
     Ok(v)
 }
 
-/// The site's games, newest first.
-pub fn games() -> Result<Vec<Hosted>, String> {
-    let v = answer(agent().get(format!("{}/api/games", site())).call())?;
-    Ok(v.as_array().map(|a| a.iter().map(Hosted::of).collect()).unwrap_or_default())
-}
-
 /// The site's maps a game is hosted from, newest first.
 pub fn maps() -> Result<Vec<SiteMap>, String> {
     let v = answer(agent().get(format!("{}/api/maps", site())).call())?;
@@ -160,6 +154,8 @@ enum ChatAsk {
     Join(String),
     Leave(String),
     Say(String, String),
+    /// What's watched changed (the list always; the game joined: `Inner::watching`).
+    Watch,
     /// Signed in or out: connected again as who it is now.
     Again,
 }
@@ -269,19 +265,6 @@ fn download_map(game_dir: &std::path::Path, file: &str, name: &str) -> Result<()
     let tmp = to.with_extension("part");
     std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &to).map_err(|e| e.to_string())
-}
-
-/// A game as the site gives it to `token`'s player, or none: it's gone.
-fn game(id: &str, token: Option<&str>) -> Result<Option<Value>, String> {
-    let mut r = agent().get(format!("{}/api/games/{id}?seat={}", site(), seat()));
-    if let Some(t) = token {
-        r = r.header("Authorization", &format!("Bearer {t}"));
-    }
-    let r = r.call().map_err(|e| e.to_string())?;
-    if r.status().as_u16() == 404 {
-        return Ok(None);
-    }
-    answer(Ok(r)).map(Some)
 }
 
 /// A game's announcement as the site gives it (its port 0), or none: the
@@ -516,6 +499,10 @@ struct Inner {
     chats: std::collections::HashMap<String, Vec<Line>>,
     rooms: Vec<String>,
     chat: Option<tokio::sync::mpsc::UnboundedSender<ChatAsk>>,
+    /// The game joined, watched on the live connection; where what it
+    /// sends of it goes (`room`'s: none, it's gone).
+    watching: Option<String>,
+    feed: Option<std::sync::mpsc::Sender<Option<Value>>>,
 }
 
 #[derive(Clone)]
@@ -549,22 +536,6 @@ impl Lobby {
             }
             if let Ok(maps) = maps() {
                 me.change(|i| i.view.maps = maps);
-            }
-            loop {
-                if let Ok(games) = games() {
-                    me.change(|i| {
-                        if i.view.games != games {
-                            // Ours: the game this user hosts.
-                            i.view.mine = games.iter().find(|g| i.user_id.as_deref() == Some(g.owner.as_str())).map(|g| g.id.clone());
-                            i.view.games = games;
-                        }
-                        if i.bridge.as_ref().is_some_and(|b| !b.running()) {
-                            i.bridge = None;
-                            i.view.joined = None;
-                        }
-                    });
-                }
-                std::thread::sleep(Duration::from_secs(3));
             }
         });
         l
@@ -699,14 +670,24 @@ impl Lobby {
         let mut map_ready = false;
         let mut tried_map = false;
         let mut play = Some(play);
+        // The game as the live connection sends it, as it changes.
+        let (tx, feed) = std::sync::mpsc::channel();
+        let ask = {
+            let mut i = self.0.lock().expect("the lobby");
+            i.watching = Some(id.clone());
+            i.feed = Some(tx);
+            i.chat.clone()
+        };
+        ask.as_ref().map(|a| a.send(ChatAsk::Watch));
+        let bridge_ended = |me: &Lobby| me.0.lock().expect("the lobby").bridge.as_ref().is_some_and(|b| !b.running());
         while here(self) {
-            let v = match game(&id, Some(&token)) {
+            let v = match feed.recv_timeout(Duration::from_secs(2)) {
                 Ok(Some(v)) => v,
                 Ok(None) => break,
-                Err(_) => {
-                    std::thread::sleep(Duration::from_secs(1));
-                    continue;
-                }
+                // Playing: the bridge's end is the game's.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if play.is_none() && bridge_ended(self) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => break,
             };
             if !tried_map {
                 tried_map = true;
@@ -750,14 +731,21 @@ impl Lobby {
                     }
                 }
                 // Playing: the bridge's end is the game's.
-                if self.0.lock().expect("the lobby").bridge.as_ref().is_some_and(|b| !b.running()) {
+                if bridge_ended(self) {
                     break;
                 }
-                std::thread::sleep(Duration::from_secs(2));
                 continue;
             }
-            std::thread::sleep(Duration::from_millis(500));
         }
+        let ask = {
+            let mut i = self.0.lock().expect("the lobby");
+            if i.watching.as_deref() == Some(id.as_str()) {
+                i.watching = None;
+                i.feed = None;
+            }
+            i.chat.clone()
+        };
+        ask.as_ref().map(|a| a.send(ChatAsk::Watch));
         self.change(|i| {
             if i.view.joined.as_deref() == Some(id.as_str()) {
                 i.view.joined = None;
@@ -800,6 +788,8 @@ impl Lobby {
     }
 
     /// Says `text` in the lobby.
+    // Windows' and Linux's windows' (macOS's says it in the chat's room).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn say_in_lobby(&self, text: &str) {
         let text = text.trim();
         if !text.is_empty() {
@@ -857,6 +847,9 @@ impl Lobby {
             for r in rooms {
                 ok &= ws.send(send(serde_json::json!({ "type": "join", "room": r }))).await.is_ok();
             }
+            let watch = |i: &Inner| serde_json::json!({ "type": "watch", "games": true, "game": i.watching });
+            let w = watch(&self.0.lock().expect("the lobby"));
+            ok &= ws.send(send(w)).await.is_ok();
             while ok {
                 tokio::select! {
                     ask = asks.recv() => {
@@ -864,6 +857,7 @@ impl Lobby {
                             Some(ChatAsk::Join(r)) => serde_json::json!({ "type": "join", "room": r }),
                             Some(ChatAsk::Leave(r)) => serde_json::json!({ "type": "leave", "room": r }),
                             Some(ChatAsk::Say(r, text)) => serde_json::json!({ "type": "say", "room": r, "text": text }),
+                            Some(ChatAsk::Watch) => watch(&self.0.lock().expect("the lobby")),
                             Some(ChatAsk::Again) => break,
                             None => return,
                         };
@@ -890,6 +884,22 @@ impl Lobby {
     fn chat_got(&self, v: &Value) {
         let room = v["room"].as_str().unwrap_or("").to_string();
         match v["type"].as_str() {
+            Some("games") => {
+                let games: Vec<Hosted> = v["games"].as_array().map(|a| a.iter().map(Hosted::of).collect()).unwrap_or_default();
+                self.change(|i| {
+                    // Ours: the game this user hosts.
+                    i.view.mine = games.iter().find(|g| i.user_id.as_deref() == Some(g.owner.as_str())).map(|g| g.id.clone());
+                    i.view.games = games;
+                });
+            }
+            Some("game") => {
+                let i = self.0.lock().expect("the lobby");
+                if i.watching.as_deref() == v["id"].as_str() {
+                    if let Some(f) = &i.feed {
+                        let _ = f.send(Some(v["game"].clone()).filter(|g| !g.is_null()));
+                    }
+                }
+            }
             Some("chat") => {
                 let s = |v: &Value| match v {
                     Value::String(s) => s.clone(),

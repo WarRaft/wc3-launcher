@@ -3,6 +3,8 @@
 
 use std::sync::OnceLock;
 
+// Some are Windows' and Linux's windows' only, some macOS's.
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub enum Key {
     Title,

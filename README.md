@@ -18,7 +18,8 @@ players', shown when it's joined), its lines, a line to say (a room's
 new lines counted in the room's name while another's shown). The chat is
 the site's live connection (`/api/ws`, a WebSocket kept: connected again
 2 s after it's lost, its rooms joined again; connected again as who it is
-when one signs in or out), no asking the site on a timer. When the game
+when one signs in or out), no asking the site on a timer: the games' list
+and the joined game's lobby come on it too (`watch`), sent as they change. When the game
 starts, the window is the game and the chat's column beside it: a player
 goes on chatting in the game (the chat's field clicked takes the keys,
 the game clicked takes them back; Enter says the line and gives the keys
@@ -56,8 +57,8 @@ slots as text, the lobby's chat) for now.
   ([website-rs](https://github.com/WarRaft/website-rs), its host bot
   [wc3-host](https://github.com/WarRaft/wc3-host)) in a table (name,
   map, host, players, state),
-  asked every 3 seconds on a thread of the lobby's own (the window draws
-  it on a timer, never waits for the site). A game's lobby is the site's
+  sent by the site as they change on its live connection (the window
+  draws it on a timer, never waits for the site). A game's lobby is the site's
   and the launcher's, not the game's: **Join** (signed in) puts the
   player in it (a player is the user and this window: a seat made at random as the
 launcher starts, so one may play in several windows, or on two machines
