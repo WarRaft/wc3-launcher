@@ -37,16 +37,24 @@ joined and hosted.
   their build there).
 - **The lobby** (`lobby.rs`): the games of the WarRaft site
   ([website-rs](https://github.com/WarRaft/website-rs), its host bot
-  [wc3-host](https://github.com/WarRaft/wc3-host)) in a drop-down,
+  [wc3-host](https://github.com/WarRaft/wc3-host)) in a table (name,
+  map, host, players, state),
   asked every 3 seconds on a thread of the lobby's own (the window draws
   it on a timer, never waits for the site). A game's lobby is the site's
   and the launcher's, not the game's: **Join** (signed in) puts the
   player in it (a player is the user and this window: a seat made at random as the
 launcher starts, so one may play in several windows, or on two machines
 under one account) and downloads its map into the game's `Maps\Download`
-  (the name the bot gives it there); the window shows its players (the
-  owner ★), its chat (**Say**) and, once the owner's **Start** began it,
-  its countdown, the lobby asked twice a second. When the countdown ends
+  (the name the bot gives it there); the window shows its slots as the
+  game's own lobby does, a row a slot: its colour, its player (the owner
+  ★) or what it is (open, closed, a computer of a level), team, colour,
+  race and handicap, as pop-ups enabled for what this player may change
+  (their own slot; the owner's: open, closed or a computer for a slot
+  without a player, and a computer's choices; anyone's: **Take** an open
+  slot), by the map's layout as the site allows it. Then its chat
+  (**Say**) and, once the owner's **Start** began it, its countdown, the
+  lobby asked twice a second. (Windows and Linux show the slots as text
+  for now.) When the countdown ends
   the launcher starts the game (wc3-run with `WC3RUN_JOIN`, the player's
   name in the game: from the main menu, with no menu shown, straight to
   the loading; its UDP 6112 a free port of its own, `WC3RUN_UDP_PORT`: two
@@ -56,8 +64,11 @@ under one account) and downloads its map into the game's `Maps\Download`
   bytes to the site's bot over a WebSocket (`/api/play`, rustls with ring
   and webpki's roots) and back; the bot starts the game once everyone's
   in. **Leave** leaves the lobby (or the game: the game taken out of the
-  list, DECREATEGAME). **Host** (signed in): a map of the site (the posts
-  tagged #map, each its newest file) hosted by the bot and joined. The
+  list, DECREATEGAME). **Host** (signed in): a map of the site hosted by
+  the bot and joined: the maps in a table of their own (the site's
+  `/api/maps`: the posts tagged #map, each its newest file, with its
+  w3i's name, type: melee, custom forces or fixed settings, players and
+  author), the chosen one's description under it. The
   site: `WARRAFT_URL`, else https://warraft.org. `wc3-launcher join
   <game> [--start]` joins without the window (`WARRAFT_TOKEN`; the game's
   folder the settings' or `WC3_GAME`), the lobby printed as it changes;
@@ -145,6 +156,12 @@ release with them; its notes are GitHub's list of the commits. The script
 waits and says where the release is, or what failed.
 
 ## Tested
+
+- The game's lobby in the window (macOS, against the site run here):
+  the maps' table (four maps, their w3i read), Lost Temple hosted from
+  it, a second user by `wc3-launcher join`; the host's race chosen from
+  its pop-up (Orc), an open slot made Computer (Normal) (given a colour
+  nobody had), both seen by the second player.
 
 - The lobby in the launcher (macOS, against the site run here): two
   `wc3-launcher join` (two users, one game folder, the second's UDP on

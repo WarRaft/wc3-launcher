@@ -62,12 +62,24 @@ impl Hosted {
     }
 }
 
-/// A map of the site: a post tagged #map, its newest file.
-#[derive(Clone, Debug)]
+/// A map of the site: a post tagged #map, its newest file, and what the
+/// map's w3i says (the site's `/api/maps`).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SiteMap {
+    /// The post's title, its author (on the site).
     pub title: String,
+    pub poster: String,
     pub file: String,
+    /// The file's name and size.
     pub name: String,
+    pub size: u64,
+    /// The map's own name, author, description (its w3i's).
+    pub map_name: String,
+    pub author: String,
+    pub description: String,
+    /// The players it takes; melee, forces or fixed.
+    pub players: u64,
+    pub layout: String,
 }
 
 fn agent() -> ureq::Agent {
@@ -90,24 +102,27 @@ pub fn games() -> Result<Vec<Hosted>, String> {
     Ok(v.as_array().map(|a| a.iter().map(Hosted::of).collect()).unwrap_or_default())
 }
 
-/// The site's maps (posts tagged #map with a file), as its list has them.
+/// The site's maps a game is hosted from, newest first.
 pub fn maps() -> Result<Vec<SiteMap>, String> {
-    let v = answer(agent().get(format!("{}/api/posts?tags=map", site())).call())?;
-    let mut out = Vec::new();
-    for p in v.as_array().into_iter().flatten() {
-        let file = if p["latest"].is_object() { &p["latest"] } else { p["files"].as_array().and_then(|f| f.iter().find(|f| f["name"].as_str().is_some_and(is_map))).unwrap_or(&Value::Null) };
-        if let (Some(id), Some(name)) = (file["id"].as_str(), file["name"].as_str()) {
-            if is_map(name) {
-                out.push(SiteMap { title: p["title"].as_str().unwrap_or(name).to_string(), file: id.into(), name: name.into() });
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn is_map(n: &str) -> bool {
-    let n = n.to_ascii_lowercase();
-    n.ends_with(".w3x") || n.ends_with(".w3m")
+    let v = answer(agent().get(format!("{}/api/maps", site())).call())?;
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    Ok(v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| SiteMap {
+            title: s(&m["title"]),
+            poster: s(&m["author"]),
+            file: s(&m["file"]),
+            name: s(&m["file_name"]),
+            size: m["size"].as_u64().unwrap_or(0),
+            map_name: s(&m["map"]["name"]),
+            author: s(&m["map"]["author"]),
+            description: s(&m["map"]["description"]),
+            players: m["map"]["players"].as_u64().unwrap_or(0),
+            layout: s(&m["map"]["layout"]),
+        })
+        .filter(|m| !m.file.is_empty())
+        .collect())
 }
 
 /// A map of the site hosted by its bot for the signed-in user.
@@ -127,11 +142,37 @@ pub fn act(token: &str, id: &str, what: &str, body: Option<Value>) -> Result<Val
     })
 }
 
+/// A slot of a game's lobby (the site's, as the game's own lobby has it).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Slot {
+    /// player, open, closed, computer.
+    pub kind: String,
+    /// The player's name in the game, whether they own the game.
+    pub name: String,
+    pub owner: bool,
+    /// A computer's level: 0 easy, 1 normal, 2 insane.
+    pub ai: u8,
+    pub team: u8,
+    /// 0 red .. 11 brown.
+    pub color: u8,
+    /// human, orc, undead, nightelf, random; whether the map lets it be chosen.
+    pub race: String,
+    pub race_chosen: bool,
+    pub handicap: u8,
+}
+
 /// A game's lobby as the launcher shows it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Room {
     pub id: String,
     pub name: String,
+    /// The map's file name in the game.
+    pub map: String,
+    pub slots: Vec<Slot>,
+    /// melee, forces (custom forces), fixed (custom forces, the players' settings fixed).
+    pub layout: String,
+    /// The forces' names (none for melee: "Team 1" ...).
+    pub teams: Vec<String>,
     /// The players (their names in the game), the owner's flag.
     pub members: Vec<(String, bool)>,
     /// The chat's lines, `who: text` (the site's own words without `who`).
@@ -151,9 +192,29 @@ fn room_of(v: &Value, map_ready: bool) -> Room {
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
     let you = s("you");
     let members: Vec<(String, bool)> = v["members"].as_array().into_iter().flatten().map(|m| (m["name"].as_str().unwrap_or("").to_string(), m["owner"].as_bool().unwrap_or(false))).collect();
+    let n = |v: &Value| v.as_u64().unwrap_or(0).min(255) as u8;
     Room {
         id: s("id"),
         name: s("name"),
+        map: s("map"),
+        slots: v["lobby_slots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| Slot {
+                kind: x["kind"].as_str().unwrap_or("").into(),
+                name: x["name"].as_str().unwrap_or("").into(),
+                owner: x["owner"].as_bool().unwrap_or(false),
+                ai: n(&x["ai"]),
+                team: n(&x["team"]),
+                color: n(&x["color"]),
+                race: x["race"].as_str().unwrap_or("random").into(),
+                race_chosen: x["race_chosen"].as_bool().unwrap_or(false),
+                handicap: n(&x["handicap"]),
+            })
+            .collect(),
+        layout: s("layout"),
+        teams: v["teams"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect(),
         owner: members.iter().any(|(n, o)| *o && *n == you),
         chat: v["chat"]
             .as_array()
@@ -682,6 +743,25 @@ impl Lobby {
         if !text.is_empty() {
             self.lobby_act("say", Some(serde_json::json!({ "text": text })));
         }
+    }
+
+    /// The free slot `slot` taken.
+    pub fn take_slot(&self, slot: usize) {
+        self.lobby_act("slot", Some(serde_json::json!({ "slot": slot })));
+    }
+
+    /// A slot's choice (one's own; a computer's, the owner's): `what` team,
+    /// color, race (its name), handicap.
+    pub fn set_slot(&self, slot: usize, what: &str, value: Value) {
+        let mut b = serde_json::json!({ "slot": slot });
+        b[what] = value;
+        self.lobby_act("set", Some(b));
+    }
+
+    /// The owner's: a slot without a player made open, closed or a
+    /// computer of level `ai`.
+    pub fn slot_kind(&self, slot: usize, kind: &str, ai: u8) {
+        self.lobby_act("kind", Some(serde_json::json!({ "slot": slot, "kind": kind, "ai": ai })));
     }
 
     fn lobby_act(&self, what: &'static str, body: Option<Value>) {

@@ -41,6 +41,26 @@ pub enum Key {
     /// The list's state words.
     Lobby,
     Playing,
+    Maps,
+    /// A free slot taken.
+    Take,
+    Open,
+    Closed,
+    /// The tables' columns.
+    ColGame,
+    ColMap,
+    ColHost,
+    ColPlayers,
+    ColState,
+    ColType,
+    ColAuthor,
+    /// The map types.
+    Melee,
+    Forces,
+    Fixed,
+    NoMaps,
+    /// `{n}`: a team's number.
+    Team,
 }
 
 /// The system's language (its first preferred), lowercase: `ru`, `en-us` ...
@@ -102,6 +122,67 @@ pub fn t(k: Key) -> &'static str {
         Key::NoGames => ("No games now: host one.", "Сейчас игр нет: создайте свою."),
         Key::Lobby => ("lobby", "лобби"),
         Key::Playing => ("playing", "идёт"),
+        Key::Maps => ("Maps to host:", "Карты для игры:"),
+        Key::Take => ("Take", "Занять"),
+        Key::Open => ("Open", "Открыт"),
+        Key::Closed => ("Closed", "Закрыт"),
+        Key::ColGame => ("Game", "Игра"),
+        Key::ColMap => ("Map", "Карта"),
+        Key::ColHost => ("Host", "Хозяин"),
+        Key::ColPlayers => ("Players", "Игроки"),
+        Key::ColState => ("State", "Состояние"),
+        Key::ColType => ("Type", "Тип"),
+        Key::ColAuthor => ("Author", "Автор"),
+        Key::Melee => ("Melee", "Мили"),
+        Key::Forces => ("Custom forces", "Свои команды"),
+        Key::Fixed => ("Fixed settings", "Без выбора"),
+        Key::NoMaps => ("No maps on the site.", "На сайте нет карт."),
+        Key::Team => ("Team {n}", "Команда {n}"),
     };
     if russian() { ru } else { en }
+}
+
+/// A player colour's name (0 red .. 11 brown).
+pub fn color_name(c: u8) -> &'static str {
+    const EN: [&str; 12] = ["Red", "Blue", "Teal", "Purple", "Yellow", "Orange", "Green", "Pink", "Gray", "Light Blue", "Dark Green", "Brown"];
+    const RU: [&str; 12] = ["Красный", "Синий", "Бирюзовый", "Фиолетовый", "Жёлтый", "Оранжевый", "Зелёный", "Розовый", "Серый", "Голубой", "Тёмно-зелёный", "Коричневый"];
+    let i = (c as usize).min(11);
+    if russian() { RU[i] } else { EN[i] }
+}
+
+/// The player colours as the game draws them (RGB).
+pub const COLORS: [(u8, u8, u8); 12] =
+    [(255, 3, 3), (0, 66, 255), (28, 230, 185), (84, 0, 129), (255, 252, 1), (254, 138, 14), (32, 192, 0), (229, 91, 176), (149, 150, 151), (126, 191, 241), (16, 98, 70), (78, 42, 4)];
+
+/// The races a player chooses from (the site's names) and theirs here.
+pub const RACES: [&str; 5] = ["human", "orc", "undead", "nightelf", "random"];
+
+pub fn race_name(r: &str) -> &'static str {
+    let (en, ru) = match r {
+        "human" => ("Human", "Люди"),
+        "orc" => ("Orc", "Орда"),
+        "undead" => ("Undead", "Нежить"),
+        "nightelf" => ("Night Elf", "Ночные эльфы"),
+        _ => ("Random", "Случайная"),
+    };
+    if russian() { ru } else { en }
+}
+
+/// A computer of a level (0 easy, 1 normal, 2 insane).
+pub fn computer_name(ai: u8) -> &'static str {
+    let (en, ru) = match ai {
+        0 => ("Computer (Easy)", "Компьютер (лёгкий)"),
+        2 => ("Computer (Insane)", "Компьютер (сильный)"),
+        _ => ("Computer (Normal)", "Компьютер (обычный)"),
+    };
+    if russian() { ru } else { en }
+}
+
+/// A map's layout (melee, forces, fixed) in words.
+pub fn layout_name(l: &str) -> &'static str {
+    t(match l {
+        "melee" => Key::Melee,
+        "fixed" => Key::Fixed,
+        _ => Key::Forces,
+    })
 }

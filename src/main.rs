@@ -173,6 +173,15 @@ pub fn room_text(r: &lobby::Room) -> String {
     use text::Key;
     let players: Vec<String> = r.members.iter().map(|(n, owner)| if *owner { format!("{n} ★") } else { n.clone() }).collect();
     let mut out = format!("{}: {}", r.name, players.join(", "));
+    // The slots taken (a player's, a computer's), as the game's lobby lists them.
+    for (i, s) in r.slots.iter().enumerate().filter(|(_, s)| s.kind == "player" || s.kind == "computer") {
+        let who = if s.kind == "player" { s.name.clone() } else { text::computer_name(s.ai).to_string() };
+        let team = match r.teams.get(s.team as usize) {
+            Some(t) => t.clone(),
+            None => text::t(Key::Team).replace("{n}", &(s.team as u32 + 1).to_string()),
+        };
+        out += &format!("\n{}. {who} — {team}, {}, {}, {}%", i + 1, text::color_name(s.color), text::race_name(&s.race), s.handicap);
+    }
     match r.lobby.as_str() {
         "countdown" => out += &format!("\n{}", text::t(Key::StartsIn).replace("{n}", &r.left.to_string())),
         "go" => out += &format!("\n{}", text::t(Key::GameStarting)),
