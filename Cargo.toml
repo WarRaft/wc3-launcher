@@ -1,6 +1,6 @@
 [package]
 name = "wc3-launcher"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 description = "Warcraft III 1.26a's launcher: the game's folder, wc3-run started; each system's own interface"
 license = "CC0-1.0"
