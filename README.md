@@ -33,8 +33,12 @@ and the joined game's lobby come on it too (`watch`), sent as they change. When 
 starts, the window is the game and the chat's column beside it: a player
 goes on chatting in the game (the chat's field clicked takes the keys,
 the game clicked takes them back; Enter says the line and gives the keys
-back to the game). Windows and Linux: the window as it was (the lobby's
-slots as text, the lobby's chat) for now.
+back to the game). Windows and Linux: the same window, the same columns
+and pages (what they show worked out once, `src/ui/common.rs`: the
+tables' cells, the buttons, a slot's choices, the chat's rooms, the sets
+of tags hidden; each system's file only draws it): Win32's list views
+and combo boxes, GTK's column views and drop-downs. There the game is a
+window of its own (wc3-run started), the chat in the launcher's.
 
 - **The game's folder** (Choose…): the system's own folder dialog. What's
   there is said at once: Warcraft III 1.26a (Game.dll's file version,
@@ -81,8 +85,7 @@ under one account) and downloads its map into the game's `Maps\Download`
   without a player, and a computer's choices; anyone's: **Take** an open
   slot), by the map's layout as the site allows it. Then its chat
   (**Say**) and, once the owner's **Start** began it, its countdown, the
-  lobby asked twice a second. (Windows and Linux show the slots as text
-  for now.) When the countdown ends
+  lobby asked twice a second. When the countdown ends
   the launcher starts the game (wc3-run with `WC3RUN_JOIN`, the player's
   name in the game: from the main menu, with no menu shown, straight to
   the loading; its UDP 6112 a free port of its own, `WC3RUN_UDP_PORT`: two
@@ -215,9 +218,11 @@ waits and says where the release is, or what failed.
 - macOS: the window, the folder checked, Play's command starting the game;
   the .app opened by Finder's `open`, its icon.
 - Windows 11 (the VM): the window in the system's look, scaled to the
-  screen's DPI; Choose… opens the shell's folder dialog; Enter starts the
+  screen's DPI (smaller where the screen's too small for it): the site's
+  maps, a map chosen (its words), Filters' row, the menu's pages; Choose… opens the shell's folder dialog; Enter starts the
   game. The installer: its pages, the launcher run from where it put it,
   installing and uninstalling silently (files, shortcut, Settings' entry).
-- Linux (Ubuntu 22.04, GTK 4.6, in Parallels): the window in the desktop's look;
+- Linux (Ubuntu 22.04, GTK 4.6, in Parallels): the window in the desktop's
+  look, its three columns (the site's maps, the chat);
   the .deb installed by apt (its dependencies, the menu, the icon, the
   user's entries taken away) and removed.

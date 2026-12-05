@@ -171,16 +171,6 @@ pub fn lobby_game() -> (Option<PathBuf>, impl FnOnce(&str, u16) -> Result<(), St
     })
 }
 
-/// A game of the lobby's list as a line.
-pub fn game_line(g: &lobby::Hosted) -> String {
-    use text::Key;
-    let state = match g.state.as_str() {
-        "lobby" => text::t(Key::Lobby),
-        _ => text::t(Key::Playing),
-    };
-    format!("{} — {} ({}/{}, {state})", g.name, g.owner_name, g.taken, g.slots)
-}
-
 /// The joined game's lobby as text: its players, the countdown, the chat's
 /// last lines.
 pub fn room_text(r: &lobby::Room) -> String {

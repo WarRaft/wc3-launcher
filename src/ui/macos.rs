@@ -12,6 +12,7 @@
 //! Laid out by hand (a window of fixed size); drawn again from the lobby
 //! on a timer.
 
+use super::common::{self, PAGES, Page, ROWS, Who};
 use crate::lobby::{Hosted, Lobby, MapQuery, Room, SiteMap};
 use crate::text::{Key, t};
 use crate::{Settings, check, lobby_game, play, status};
@@ -38,34 +39,12 @@ const MAPS_TOP: f64 = H - 122.0;
 const FILTERS: f64 = 70.0;
 const MAPS_BOTTOM: f64 = 236.0;
 
-/// The menu's pages.
-#[derive(Clone, Copy, PartialEq)]
-enum Page {
-    Games,
-    Lobby,
-    Game,
-}
-const PAGES: [Page; 3] = [Page::Games, Page::Lobby, Page::Game];
-/// The filters' choices: the players a map takes, its kind.
-const PLAYERS: [&str; 5] = ["", "1-2", "3-4", "5-8", "9-24"];
-const LAYOUTS: [&str; 3] = ["", "melee", "custom"];
-
-impl Page {
-    /// Its icon (an SF Symbol) and colour, as the Settings' are.
-    fn icon(self) -> (&'static str, (f64, f64, f64)) {
-        match self {
-            Page::Games => ("gamecontroller.fill", (0.30, 0.55, 1.0)),
-            Page::Lobby => ("person.3.fill", (1.0, 0.62, 0.15)),
-            Page::Game => ("gearshape.fill", (0.60, 0.60, 0.64)),
-        }
-    }
-
-    fn title(self) -> &'static str {
-        t(match self {
-            Page::Games => Key::MenuGames,
-            Page::Lobby => Key::MenuLobby,
-            Page::Game => Key::MenuGame,
-        })
+/// A page's icon (an SF Symbol) and colour, as the Settings' are.
+fn icon(page: Page) -> (&'static str, (f64, f64, f64)) {
+    match page {
+        Page::Games => ("gamecontroller.fill", (0.30, 0.55, 1.0)),
+        Page::Lobby => ("person.3.fill", (1.0, 0.62, 0.15)),
+        Page::Game => ("gearshape.fill", (0.60, 0.60, 0.64)),
     }
 }
 
@@ -149,22 +128,6 @@ struct Row {
     whos: Vec<Who>,
 }
 
-/// An item of a slot's first pop-up.
-#[derive(Clone, Copy, PartialEq)]
-enum Who {
-    /// What it is now.
-    Same,
-    Open,
-    Closed,
-    Computer(u8),
-    /// This player into it (an open slot).
-    Take,
-}
-
-/// The slots a lobby shows at most (1.26's players).
-const ROWS: usize = 12;
-const HANDICAPS: [u8; 6] = [100, 90, 80, 70, 60, 50];
-
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
@@ -224,9 +187,9 @@ define_class!(
     unsafe impl NSTokenFieldDelegate for Launcher {
         #[unsafe(method_id(tokenField:completionsForSubstring:indexOfToken:indexOfSelectedItem:))]
         fn completions(&self, _: &NSTokenField, part: &NSString, _: NSInteger, _: *mut NSInteger) -> Option<Retained<NSArray>> {
-            let part = part.to_string().trim_start_matches('#').to_lowercase();
+            let part = part.to_string();
             let names = self.ivars().tag_names.borrow();
-            let found: Vec<Retained<AnyObject>> = names.iter().filter(|n| n.to_lowercase().starts_with(&part)).take(20).map(|n| Retained::into_super(Retained::into_super(NSString::from_str(n)))).collect();
+            let found: Vec<Retained<AnyObject>> = common::completions(&names, &part).iter().map(|n| Retained::into_super(Retained::into_super(NSString::from_str(n)))).collect();
             Some(NSArray::from_retained_slice(&found))
         }
     }
@@ -392,14 +355,14 @@ define_class!(
             let at = |p: &OnceCell<Retained<NSPopUpButton>>, list: &[&str]| usize::try_from(p.get().unwrap().indexOfSelectedItem()).ok().and_then(|i| list.get(i)).copied().unwrap_or("").to_string();
             let q = MapQuery {
                 q: iv.search.get().unwrap().stringValue().to_string(),
-                players: at(&iv.players, &PLAYERS),
-                layout: at(&iv.layout, &LAYOUTS),
+                players: at(&iv.players, &common::PLAYERS),
+                layout: at(&iv.layout, &common::LAYOUTS),
                 hosted: iv.hosted.get().unwrap().state() != 0,
                 hide: iv.settings.borrow().hide.clone(),
             };
             // The filters' button marked while one's on.
             let on = !q.players.is_empty() || !q.layout.is_empty() || !q.hide.is_empty();
-            iv.filters.get().unwrap().setTitle(&NSString::from_str(&format!("{}{}", t(Key::Filters), if on { " •" } else { "" })));
+            iv.filters.get().unwrap().setTitle(&NSString::from_str(&common::filters_title(on)));
             iv.lobby.get().unwrap().ask_maps(q);
         }
 
@@ -422,16 +385,7 @@ define_class!(
             match at {
                 1 => self.new_set(),
                 n if n >= 3 => {
-                    {
-                        let mut s = self.ivars().settings.borrow_mut();
-                        let i = (n - 3) as usize;
-                        if i < s.hide.len() {
-                            s.hide.remove(i);
-                        }
-                        if let Err(e) = s.save() {
-                            eprintln!("wc3-launcher: settings not saved: {e}");
-                        }
-                    }
+                    common::remove_set(&mut self.ivars().settings.borrow_mut(), (n - 3) as usize);
                     self.draw_hidden();
                     unsafe { msg_send![self, search: Option::<&AnyObject>::None] }
                 }
@@ -450,34 +404,27 @@ define_class!(
             let slot = p.tag() as usize;
             let who = usize::try_from(p.indexOfSelectedItem()).ok().and_then(|i| self.ivars().rows.borrow().get(slot).and_then(|r| r.whos.get(i).copied()));
             *self.ivars().room_drawn.borrow_mut() = None;
-            let lobby = self.ivars().lobby.get().unwrap();
-            match who {
-                Some(Who::Open) => lobby.slot_kind(slot, "open", 0),
-                Some(Who::Closed) => lobby.slot_kind(slot, "closed", 0),
-                Some(Who::Computer(ai)) => lobby.slot_kind(slot, "computer", ai),
-                Some(Who::Take) => lobby.take_slot(slot),
-                Some(Who::Same) | None => {}
-            }
+            common::slot_who(self.ivars().lobby.get().unwrap(), slot, who);
         }
 
         #[unsafe(method(slotTeam:))]
         fn slot_team(&self, sender: Option<&NSPopUpButton>) {
-            self.slot_set(sender, "team", |i| serde_json::json!(i));
+            self.slot_set(sender, "team");
         }
 
         #[unsafe(method(slotColor:))]
         fn slot_color(&self, sender: Option<&NSPopUpButton>) {
-            self.slot_set(sender, "color", |i| serde_json::json!(i));
+            self.slot_set(sender, "color");
         }
 
         #[unsafe(method(slotRace:))]
         fn slot_race(&self, sender: Option<&NSPopUpButton>) {
-            self.slot_set(sender, "race", |i| serde_json::json!(crate::text::RACES.get(i).copied().unwrap_or("random")));
+            self.slot_set(sender, "race");
         }
 
         #[unsafe(method(slotHandicap:))]
         fn slot_handicap(&self, sender: Option<&NSPopUpButton>) {
-            self.slot_set(sender, "handicap", |i| serde_json::json!(HANDICAPS.get(i).copied().unwrap_or(100)));
+            self.slot_set(sender, "handicap");
         }
 
         #[unsafe(method(start:))]
@@ -520,7 +467,7 @@ define_class!(
 /// icon in white, its name.
 fn menu_row(page: Page, mtm: MainThreadMarker) -> Retained<NSView> {
     let row = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, SIDE - 40.0, 30.0));
-    let (symbol, (r, g, b)) = page.icon();
+    let (symbol, (r, g, b)) = icon(page);
     let square = NSBox::new(mtm);
     square.setBoxType(NSBoxType::Custom);
     square.setBorderWidth(0.0);
@@ -605,7 +552,7 @@ impl Launcher {
             l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
             l
         };
-        let table = |parent: &NSView, frame: NSRect, cols: &[(&str, Key, f64)], action| {
+        let table = |parent: &NSView, frame: NSRect, cols: &[(&str, Key, i32)], action| {
             let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
             scroll.setHasVerticalScroller(true);
             scroll.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
@@ -613,7 +560,7 @@ impl Launcher {
             for (id, k, width) in cols {
                 let c = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &NSString::from_str(id));
                 c.setTitle(&NSString::from_str(t(*k)));
-                c.setWidth(*width);
+                c.setWidth(*width as f64);
                 tv.addTableColumn(&c);
             }
             tv.setUsesAlternatingRowBackgroundColors(true);
@@ -707,8 +654,8 @@ impl Launcher {
             filter_row.addSubview(&p);
             p
         };
-        let players = choice(0.0, Key::ColPlayers, PLAYERS.iter().map(|p| if p.is_empty() { t(Key::Any).to_string() } else if *p == "9-24" { "9+".into() } else { p.replace('-', "–") }).collect());
-        let layout = choice(240.0, Key::ColType, vec![t(Key::Any).to_string(), t(Key::Melee).to_string(), t(Key::Forces).to_string()]);
+        let players = choice(0.0, Key::ColPlayers, common::players_items());
+        let layout = choice(240.0, Key::ColType, common::layout_items());
         let hide = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(0.0, 2.0, 150.0, 26.0), true);
         // SAFETY: the target outlives the pull-down.
         unsafe {
@@ -722,7 +669,7 @@ impl Launcher {
         let maps = table(
             &games_page,
             rect(24.0, MAPS_BOTTOM, MID - 48.0, MAPS_TOP - MAPS_BOTTOM),
-            &[("map", Key::ColMap, 190.0), ("players", Key::ColPlayers, 60.0), ("type", Key::ColType, 100.0), ("games", Key::MenuGames, 50.0), ("author", Key::ColAuthor, 100.0)],
+            &common::MAP_COLUMNS,
             sel!(pickMap:),
         );
         let map_about = wrapping(&games_page, rect(24.0, 178.0, MID - 48.0, 50.0));
@@ -732,7 +679,7 @@ impl Launcher {
         let games = table(
             &games_page,
             rect(24.0, 56.0, MID - 48.0, 114.0),
-            &[("game", Key::ColGame, 190.0), ("host", Key::ColHost, 110.0), ("players", Key::ColPlayers, 70.0), ("state", Key::ColState, 80.0)],
+            &common::GAME_COLUMNS,
             sel!(pickGame:),
         );
         // SAFETY: the target outlives the table.
@@ -839,7 +786,7 @@ impl Launcher {
         self.draw_hidden();
         // The filters' button marked if sets are kept.
         if !iv.settings.borrow().hide.is_empty() {
-            iv.filters.get().unwrap().setTitle(&NSString::from_str(&format!("{} •", t(Key::Filters))));
+            iv.filters.get().unwrap().setTitle(&NSString::from_str(&common::filters_title(true)));
         }
         let _ = (iv.games.set(games), iv.join.set(join), iv.maps.set(maps), iv.map_about.set(map_about), iv.host.set(host));
         let _ = (iv.room.set(room), iv.room_map.set(room_map), iv.not_in.set(not_in), iv.start.set(start), iv.leave.set(leave));
@@ -893,42 +840,21 @@ impl Launcher {
             return PAGES.get(row).map(|p| p.title().to_string());
         }
         let text = if is(&iv.games) {
-            let list = iv.game_list.borrow();
-            let g = list.get(row)?;
-            match col.as_str() {
-                "game" => g.name.clone(),
-                "map" => g.map.clone(),
-                "host" => g.owner_name.clone(),
-                "players" => format!("{}/{}", g.taken, g.slots),
-                _ => t(if g.state == "lobby" { Key::Lobby } else { Key::Playing }).to_string(),
-            }
+            common::game_cell(iv.game_list.borrow().get(row)?, &col)
         } else {
-            let list = iv.map_list.borrow();
-            let m = list.get(row)?;
-            match col.as_str() {
-                "map" if m.map_name.is_empty() => m.title.clone(),
-                "map" => m.map_name.clone(),
-                "type" => crate::text::layout_name(&m.layout).to_string(),
-                "players" => m.players.to_string(),
-                "games" => match iv.all_games.borrow().iter().filter(|g| g.post == m.post).count() {
-                    0 => String::new(),
-                    n => format!("● {n}"),
-                },
-                _ if m.author.is_empty() => m.poster.clone(),
-                _ => m.author.clone(),
-            }
+            common::map_cell(iv.map_list.borrow().get(row)?, &col, &iv.all_games.borrow())
         };
         Some(text)
     }
 
     /// A slot's choice sent: `what` (team, color, race, handicap), the
     /// pop-up's item made its value.
-    fn slot_set(&self, sender: Option<&NSPopUpButton>, what: &str, value: impl Fn(usize) -> serde_json::Value) {
+    fn slot_set(&self, sender: Option<&NSPopUpButton>, what: &str) {
         let Some(p) = sender else { return };
         let Ok(i) = usize::try_from(p.indexOfSelectedItem()) else { return };
         // Drawn again from the site's answer (a choice refused put back).
         *self.ivars().room_drawn.borrow_mut() = None;
-        self.ivars().lobby.get().unwrap().set_slot(p.tag() as usize, what, value(i));
+        self.ivars().lobby.get().unwrap().set_slot(p.tag() as usize, what, common::slot_value(what, i));
     }
 }
 
@@ -968,7 +894,7 @@ impl Launcher {
         if *iv.joined_drawn.borrow() != v.joined {
             *iv.joined_drawn.borrow_mut() = v.joined.clone();
             if v.joined.is_some() {
-                self.show_page(PAGES.iter().position(|p| *p == Page::Lobby).unwrap());
+                self.show_page(Page::Lobby.index());
             }
         }
 
@@ -991,21 +917,23 @@ impl Launcher {
         self.draw_room(v.room.as_ref());
         self.draw_rooms(&v);
         self.draw_chat(&v);
-        set(iv.user.get().unwrap(), v.user.as_deref().unwrap_or(t(Key::NotSignedIn)));
-        iv.sign_in.get().unwrap().setTitle(&NSString::from_str(t(if v.user.is_some() { Key::SignOut } else { Key::SignIn })));
         set(iv.said.get().unwrap(), &v.said);
     }
 
     /// Join (Leave), Host, Start: whether they can.
     fn buttons(&self, v: &crate::lobby::View) {
         let iv = self.ivars();
+        let b = common::buttons(v, iv.games.get().unwrap().selectedRow() >= 0, !iv.game_list.borrow().is_empty(), iv.maps.get().unwrap().selectedRow() >= 0);
         let join = iv.join.get().unwrap();
-        join.setTitle(&NSString::from_str(t(if v.joined.is_some() { Key::Leave } else { Key::Join })));
-        join.setEnabled(v.joined.is_some() || iv.games.get().unwrap().selectedRow() >= 0);
-        join.setHidden(v.joined.is_none() && iv.game_list.borrow().is_empty());
-        iv.host.get().unwrap().setEnabled(v.user.is_some() && v.mine.is_none() && iv.maps.get().unwrap().selectedRow() >= 0);
-        iv.start.get().unwrap().setEnabled(v.room.as_ref().is_some_and(|r| r.owner && r.lobby == "open"));
-        iv.leave.get().unwrap().setHidden(v.joined.is_none());
+        join.setTitle(&NSString::from_str(b.join));
+        join.setEnabled(b.join_enabled);
+        join.setHidden(!b.join_shown);
+        iv.host.get().unwrap().setEnabled(b.host_enabled);
+        iv.start.get().unwrap().setEnabled(b.start_enabled);
+        iv.leave.get().unwrap().setHidden(!b.leave_shown);
+        iv.games.get().unwrap().setEnabled(b.games_enabled);
+        iv.user.get().unwrap().setStringValue(&NSString::from_str(&b.user));
+        iv.sign_in.get().unwrap().setTitle(&NSString::from_str(b.sign_in));
     }
 
     /// The hidden sets of tags: the pull-down's items (its title, a new
@@ -1013,18 +941,18 @@ impl Launcher {
     fn draw_hidden(&self) {
         let iv = self.ivars();
         let sets = iv.settings.borrow().hide.clone();
-        let words = |s: &Vec<String>| format!("#{}", s.join(" #"));
+        let items = common::hide_items(&sets);
         let hide = iv.hide.get().unwrap();
-        fill(hide, &[t(Key::HideTags).to_string(), t(Key::NewSet).to_string()], None, self.mtm());
+        fill(hide, &items[..2], None, self.mtm());
         let menu = hide.menu().unwrap();
         if !sets.is_empty() {
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-            for s in &sets {
-                let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(self.mtm()), &NSString::from_str(&t(Key::ShowAgain).replace("{set}", &words(s))), None, &NSString::from_str("")) };
+            for title in &items[2..] {
+                let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(self.mtm()), &NSString::from_str(title), None, &NSString::from_str("")) };
                 menu.addItem(&item);
             }
         }
-        let said = if sets.is_empty() { String::new() } else { t(Key::NotShown).replace("{sets}", &sets.iter().map(words).collect::<Vec<_>>().join(" · ")) };
+        let said = common::hidden_said(&sets);
         iv.hidden_said.get().unwrap().setStringValue(&NSString::from_str(&said));
         iv.hidden_said.get().unwrap().setToolTip(Some(&NSString::from_str(&said)));
     }
@@ -1054,39 +982,13 @@ impl Launcher {
             if alert.runModal() != NSAlertFirstButtonReturn {
                 return;
             }
-            let typed: Vec<String> = field.stringValue().to_string().split(',').map(|t| t.trim().trim_start_matches('#').trim().to_string()).filter(|t| !t.is_empty()).collect();
-            if typed.is_empty() {
-                return;
-            }
-            // Each as the site names it.
-            let mut set = Vec::new();
-            let mut bad = None;
-            for tag in &typed {
-                match crate::lobby::tag(tag) {
-                    Ok(Some(name)) => set.push(name),
-                    Ok(None) => {
-                        bad = Some(t(Key::NoSuchTag).replace("{tag}", tag));
-                        break;
-                    }
-                    Err(e) => {
-                        bad = Some(e);
-                        break;
-                    }
+            match common::typed_set(&field.stringValue().to_string()) {
+                Ok(None) => return,
+                Err(b) => {
+                    note = format!("\n\n{b}");
+                    continue;
                 }
-            }
-            if let Some(b) = bad {
-                note = format!("\n\n{b}");
-                continue;
-            }
-            set.dedup();
-            {
-                let mut s = iv.settings.borrow_mut();
-                if !s.hide.contains(&set) {
-                    s.hide.push(set);
-                }
-                if let Err(e) = s.save() {
-                    eprintln!("wc3-launcher: settings not saved: {e}");
-                }
+                Ok(Some(set)) => common::add_set(&mut iv.settings.borrow_mut(), set),
             }
             self.draw_hidden();
             unsafe { msg_send![self, search: Option::<&AnyObject>::None] }
@@ -1098,35 +1000,27 @@ impl Launcher {
     fn draw_map_games(&self, v: &crate::lobby::View) {
         let iv = self.ivars();
         let post = usize::try_from(iv.maps.get().unwrap().selectedRow()).ok().and_then(|r| iv.map_list.borrow().get(r).map(|m| m.post.clone()));
-        let list: Vec<Hosted> = v.games.iter().filter(|g| post.as_deref() == Some(g.post.as_str())).cloned().collect();
         let games = iv.games.get().unwrap();
         let chosen = usize::try_from(games.selectedRow()).ok().and_then(|i| iv.game_list.borrow().get(i).map(|g| g.id.clone()));
-        let chosen = v.joined.clone().or(chosen).or_else(|| (list.len() == 1).then(|| list[0].id.clone()));
+        let (list, at) = common::map_games(v, post.as_deref(), chosen.as_deref());
         if *iv.game_list.borrow() != list {
             *iv.game_list.borrow_mut() = list.clone();
             games.reloadData();
         }
-        select(games, chosen.and_then(|c| list.iter().position(|g| g.id == c)));
-        games.setEnabled(v.joined.is_none());
+        select(games, at);
     }
 
     /// The chosen map: its name, type, players, description.
     fn about_map(&self) {
         let iv = self.ivars();
         let row = usize::try_from(iv.maps.get().unwrap().selectedRow()).ok();
-        let text = match row.and_then(|r| iv.map_list.borrow().get(r).cloned()) {
-            Some(m) => {
-                let name = if m.map_name.is_empty() { &m.title } else { &m.map_name };
-                let size = format!("{:.1} MB", m.size as f64 / (1 << 20) as f64);
-                format!("{name} ({}, {size}) — {}", m.name, m.description.split_whitespace().collect::<Vec<_>>().join(" "))
-            }
-            None if iv.map_list.borrow().is_empty() && iv.maps_answered.get() > 0 => {
-                // Left out by what's asked: said so (not "no maps").
-                let asked = !iv.search.get().unwrap().stringValue().to_string().trim().is_empty() || iv.players.get().unwrap().indexOfSelectedItem() > 0 || iv.layout.get().unwrap().indexOfSelectedItem() > 0 || !iv.settings.borrow().hide.is_empty();
-                t(if iv.hosted.get().unwrap().state() != 0 { Key::NothingHosted } else if asked { Key::NoMapsFound } else { Key::NoMaps }).to_string()
-            }
-            None => String::new(),
+        let chosen = row.and_then(|r| iv.map_list.borrow().get(r).cloned());
+        let asked = common::Asked {
+            words: !iv.search.get().unwrap().stringValue().to_string().trim().is_empty(),
+            filtered: iv.players.get().unwrap().indexOfSelectedItem() > 0 || iv.layout.get().unwrap().indexOfSelectedItem() > 0 || !iv.settings.borrow().hide.is_empty(),
+            hosted: iv.hosted.get().unwrap().state() != 0,
         };
+        let text = common::about_map(chosen.as_ref(), iv.map_list.borrow().len(), iv.maps_answered.get() > 0, &asked);
         iv.map_about.get().unwrap().setStringValue(&NSString::from_str(&text));
     }
 
@@ -1135,49 +1029,22 @@ impl Launcher {
     /// when it's joined; one gone: everyone's.
     fn draw_rooms(&self, v: &crate::lobby::View) {
         let iv = self.ivars();
-        let maps = iv.map_list.borrow();
-        let joined = v.joined.as_ref().and_then(|id| v.games.iter().find(|g| g.id == *id));
-        let map = match joined {
-            Some(g) => maps.iter().find(|m| m.file == g.file),
-            None => usize::try_from(iv.maps.get().unwrap().selectedRow()).ok().and_then(|r| maps.get(r)),
-        };
-        let mut rooms = vec![("global".to_string(), t(Key::ChatGlobal).to_string())];
-        if let Some(m) = map {
-            let name = if m.map_name.is_empty() { &m.title } else { &m.map_name };
-            rooms.push((format!("map:{}", m.post), t(Key::ChatMap).replace("{name}", name)));
-        }
-        if let Some(id) = &v.joined {
-            let name = joined.map(|g| g.name.clone()).or_else(|| v.room.as_ref().map(|r| r.name.clone())).unwrap_or_default();
-            rooms.push((format!("game:{id}"), t(Key::ChatGame).replace("{name}", &name)));
-        }
-        drop(maps);
-        let ids: Vec<String> = rooms.iter().map(|(id, _)| id.clone()).collect();
-        let newly_joined = v.joined.as_ref().is_some_and(|id| !iv.room_ids.borrow().iter().any(|r| *r == format!("game:{id}")));
-        let shown = if newly_joined {
-            format!("game:{}", v.joined.as_ref().unwrap())
-        } else if ids.contains(&v.chat_room) {
-            v.chat_room.clone()
-        } else {
-            "global".to_string()
-        };
-        let titles: Vec<String> = rooms.iter().map(|(id, name)| match v.unread.get(id) {
-            Some(n) if *n > 0 && *id != shown => format!("{name} ({n})"),
-            _ => name.clone(),
-        }).collect();
-        items(iv.chat_rooms.get().unwrap(), &titles, ids.iter().position(|r| *r == shown), self.mtm());
-        *iv.room_ids.borrow_mut() = ids.clone();
-        iv.lobby.get().unwrap().chat_rooms(&ids, &shown);
+        let chosen = usize::try_from(iv.maps.get().unwrap().selectedRow()).ok().and_then(|r| iv.map_list.borrow().get(r).cloned());
+        let r = common::rooms(v, chosen.as_ref(), &iv.room_ids.borrow());
+        items(iv.chat_rooms.get().unwrap(), &r.titles, Some(r.shown), self.mtm());
+        *iv.room_ids.borrow_mut() = r.ids.clone();
+        iv.lobby.get().unwrap().chat_rooms(&r.ids, &r.ids[r.shown]);
     }
 
     /// The chat room's lines, if they changed (the last one in view).
     fn draw_chat(&self, v: &crate::lobby::View) {
         let iv = self.ivars();
-        let now = (v.chat_room.clone(), v.chat.len(), v.chat.last().map(|l| l.id.clone()).unwrap_or_default());
+        let now = common::chat_key(v);
         if *iv.chat_drawn.borrow() == now {
             return;
         }
         *iv.chat_drawn.borrow_mut() = now;
-        let text: Vec<String> = v.chat.iter().map(|l| if l.name.is_empty() { l.text.clone() } else { format!("{}: {}", l.name, l.text) }).collect();
+        let text = common::chat_lines(v);
         let log = iv.chat_log.get().unwrap();
         log.setString(&NSString::from_str(&text.join("\n")));
         // SAFETY: a responder's action, no sender.
@@ -1188,70 +1055,41 @@ impl Launcher {
 
     /// The joined game's lobby: a row a slot, as the game's own lobby.
     fn draw_room(&self, room: Option<&Room>) {
-        use crate::text::{COLORS, RACES, color_name, computer_name, race_name};
         let iv = self.ivars();
         if iv.room_drawn.borrow().as_ref() == room {
             return;
         }
         *iv.room_drawn.borrow_mut() = room.cloned();
         let mtm = self.mtm();
-        iv.room.get().unwrap().setStringValue(&NSString::from_str(&room.map(|r| r.name.clone()).unwrap_or_else(|| t(Key::MenuLobby).to_string())));
-        let sub = room.map(|r| match r.lobby.as_str() {
-            "countdown" => format!("{} · {}", r.map, t(Key::StartsIn).replace("{n}", &r.left.to_string())),
-            "go" => format!("{} · {}", r.map, t(Key::GameStarting)),
-            _ => r.map.clone(),
-        });
-        iv.room_map.get().unwrap().setStringValue(&NSString::from_str(&sub.unwrap_or_default()));
+        let (title, sub) = common::room_title(room);
+        iv.room.get().unwrap().setStringValue(&NSString::from_str(&title));
+        iv.room_map.get().unwrap().setStringValue(&NSString::from_str(&sub));
         iv.not_in.get().unwrap().setHidden(room.is_some());
+        let slots = room.map(common::slot_rows).unwrap_or_default();
         for (i, row) in iv.rows.borrow_mut().iter_mut().enumerate() {
-            let slot = room.and_then(|r| r.slots.get(i).map(|s| (r, s)));
-            let taken = slot.is_some_and(|(_, s)| s.kind == "player" || s.kind == "computer");
+            let slot = slots.get(i);
+            let taken = slot.is_some_and(|s| s.taken);
             row.swatch.setHidden(slot.is_none());
             row.who.setHidden(slot.is_none());
             for p in [&row.team, &row.color, &row.race, &row.handicap] {
                 p.setHidden(!taken);
             }
-            let Some((r, s)) = slot else { continue };
-            let open = r.lobby == "open";
-            let mine = s.kind == "player" && s.name == r.you;
-            let editable = open && (mine || (r.owner && s.kind == "computer"));
-
-            // Who: the player, or what the slot is (the owner's to change; an open one to take).
-            let now = match s.kind.as_str() {
-                "player" if s.owner => format!("{} ★", s.name),
-                "player" => s.name.clone(),
-                "open" => t(Key::Open).to_string(),
-                "closed" => t(Key::Closed).to_string(),
-                _ => computer_name(s.ai).to_string(),
+            let Some(s) = slot else { continue };
+            let choose = |p: &NSPopUpButton, c: &common::Choice| {
+                items(p, &c.items, c.at, mtm);
+                p.setEnabled(c.enabled);
             };
-            let mut whos = vec![(Who::Same, now.clone())];
-            if open && s.kind != "player" {
-                if r.owner {
-                    let kinds = [(Who::Open, t(Key::Open)), (Who::Closed, t(Key::Closed)), (Who::Computer(0), computer_name(0)), (Who::Computer(1), computer_name(1)), (Who::Computer(2), computer_name(2))];
-                    whos.extend(kinds.into_iter().filter(|(_, l)| *l != now).map(|(w, l)| (w, l.to_string())));
-                }
-                if s.kind == "open" {
-                    whos.push((Who::Take, t(Key::Take).to_string()));
-                }
-            }
-            items(&row.who, &whos.iter().map(|(_, l)| l.clone()).collect::<Vec<_>>(), Some(0), mtm);
-            row.who.setEnabled(whos.len() > 1);
-            row.whos = whos.into_iter().map(|(w, _)| w).collect();
-
-            let (cr, cg, cb) = COLORS[(s.color as usize).min(11)];
+            choose(&row.who, &s.who);
+            row.whos = s.whos.clone();
+            let (cr, cg, cb) = s.rgb;
             row.swatch.setFillColor(&NSColor::colorWithSRGBRed_green_blue_alpha(cr as f64 / 255.0, cg as f64 / 255.0, cb as f64 / 255.0, if taken { 1.0 } else { 0.35 }));
             if !taken {
                 continue;
             }
-            let teams: Vec<String> = if r.layout == "melee" { (1..=r.slots.len()).map(|n| t(Key::Team).replace("{n}", &n.to_string())).collect() } else { r.teams.clone() };
-            items(&row.team, &teams, Some(s.team as usize), mtm);
-            row.team.setEnabled(editable && r.layout != "fixed");
-            items(&row.color, &(0..12).map(|c| color_name(c).to_string()).collect::<Vec<_>>(), Some(s.color as usize), mtm);
-            row.color.setEnabled(editable && r.layout == "melee");
-            items(&row.race, &RACES.iter().map(|r| race_name(r).to_string()).collect::<Vec<_>>(), RACES.iter().position(|r| *r == s.race), mtm);
-            row.race.setEnabled(editable && s.race_chosen);
-            items(&row.handicap, &HANDICAPS.iter().map(|h| format!("{h}%")).collect::<Vec<_>>(), HANDICAPS.iter().position(|h| *h == s.handicap), mtm);
-            row.handicap.setEnabled(editable);
+            choose(&row.team, &s.team);
+            choose(&row.color, &s.color);
+            choose(&row.race, &s.race);
+            choose(&row.handicap, &s.handicap);
         }
     }
 }

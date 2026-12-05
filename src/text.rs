@@ -27,8 +27,6 @@ pub enum Key {
     SignIn,
     SigningIn,
     SignedIn,
-    /// `{name}`.
-    SignedInAs,
     SignInFailed,
     SignInFirst,
     SignedInPage,
@@ -39,7 +37,6 @@ pub enum Key {
     StartsIn,
     GameStarting,
     MapDownloading,
-    NoGames,
     /// The list's state words.
     Lobby,
     Playing,
@@ -144,7 +141,6 @@ pub fn t(k: Key) -> &'static str {
         Key::SignIn => ("Sign in…", "Войти на сайт…"),
         Key::SigningIn => ("Allow the launcher in the browser.", "Разрешите лаунчер в браузере."),
         Key::SignedIn => ("Signed in.", "Вход выполнен."),
-        Key::SignedInAs => ("Signed in: {name}", "Вы вошли: {name}"),
         Key::SignInFailed => ("Not signed in:", "Вход не удался:"),
         Key::SignInFirst => ("Sign in to host a game.", "Чтобы создать игру, войдите на сайт."),
         Key::SignedInPage => ("Signed in: back to the launcher.", "Вход выполнен: вернитесь в лаунчер."),
@@ -154,7 +150,6 @@ pub fn t(k: Key) -> &'static str {
         Key::StartsIn => ("Starts in {n}…", "Начало через {n}…"),
         Key::GameStarting => ("The game is starting.", "Игра запускается."),
         Key::MapDownloading => ("Downloading the map…", "Скачивается карта…"),
-        Key::NoGames => ("No games now: host one.", "Сейчас игр нет: создайте свою."),
         Key::Lobby => ("lobby", "лобби"),
         Key::Playing => ("playing", "идёт"),
         Key::Maps => ("Maps to host:", "Карты для игры:"),

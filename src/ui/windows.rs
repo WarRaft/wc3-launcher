@@ -1,116 +1,135 @@
-//! Win32: a window of fixed size laid out by hand (scaled to the screen's
-//! DPI), the system's message font, the folder chosen by the shell's
-//! folder dialog; the lobby's games and the site's maps in drop-down
-//! lists, drawn again from the lobby on a timer.
+//! Win32: the window in three columns as macOS's (ui/common.rs says what
+//! they show): on the left the user (Sign in, Sign out) and the menu —
+//! Games, Lobby, Warcraft III; in the middle the menu's page; on the right
+//! the chat. Laid out by hand in 96-DPI units scaled to the screen's DPI,
+//! the system's message font; the tables list views, the pop-ups combo
+//! boxes, the folder chosen by the shell's folder dialog. A page is a
+//! window of its own holding its controls (shown, hidden as one), sending
+//! what they say on to the main window. Drawn again from the lobby on a
+//! timer; a control's notice while the window draws (the state borrowed)
+//! isn't acted on.
 
+use super::common::{self, PAGES, Page, ROWS, Who};
+use crate::lobby::{Hosted, Lobby, MapQuery, Room, SiteMap};
 use crate::text::{Key, t};
-use crate::lobby::Lobby;
-use crate::{Settings, check, game_line, lobby_game, play, room_text, status};
+use crate::{Settings, check, lobby_game, play, status};
 use std::cell::RefCell;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, GetSysColorBrush, COLOR_WINDOW, HFONT};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, CreateFontIndirectW, CreateSolidBrush, DeleteObject, GetSysColorBrush, HBRUSH, HDC, HFONT, InvalidateRect, SetBkMode, TRANSPARENT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{InitCommonControlsEx, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX};
+use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-use windows::Win32::UI::Shell::{FileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, IFileOpenDialog, SIGDN_FILESYSPATH};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
+use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-const CHOOSE: usize = 1;
-const PLAY: usize = 2;
-const JOIN: usize = 3;
-const HOST: usize = 4;
-const START: usize = 5;
-const SIGN_IN: usize = 6;
-const SAY: usize = 7;
-/// `SS_ETCHEDHORZ`: a line.
-const ETCHED_LINE: u32 = 0x10;
-/// `SS_PATHELLIPSIS`: a path shortened in its middle.
+/// The window's size, its columns' widths (96-DPI units).
+const W: i32 = 1200;
+const H: i32 = 720;
+const SIDE: i32 = 230;
+const CHAT: i32 = 380;
+/// The middle column's width, its pages' margins.
+const MID: i32 = W - SIDE - CHAT;
+const PAD: i32 = 24;
+
+// The controls' ids (1, 2 are the dialogs' Enter and Escape).
+const SIGN_IN: usize = 100;
+const MENU: usize = 101;
+const SEARCH: usize = 102;
+const FILTERS: usize = 103;
+const HOSTED: usize = 104;
+const PLAYERS: usize = 105;
+const LAYOUT: usize = 106;
+const HIDE: usize = 107;
+const MAPS: usize = 108;
+const GAMES: usize = 109;
+const JOIN: usize = 110;
+const HOST: usize = 111;
+const START: usize = 112;
+const LEAVE: usize = 113;
+const CHOOSE: usize = 114;
+const PLAY: usize = 115;
+const ROOMS: usize = 116;
+const CHAT_LINE: usize = 117;
+const SAY: usize = 118;
+/// A slot's pop-ups: `SLOTS + row * 5 + (who, team, color, race, handicap)`.
+const SLOTS: usize = 200;
+const SLOT_WHAT: [&str; 5] = ["who", "team", "color", "race", "handicap"];
+
+/// `SS_ETCHEDVERT`: a line down; `SS_PATHELLIPSIS`: a path shortened in its middle.
+const ETCHED_VERT: u32 = 0x11;
 const PATH_ELLIPSIS: u32 = 0x8000;
+/// `SS_ENDELLIPSIS`: a text cut at its end with "…".
+const END_ELLIPSIS: u32 = 0x4000;
+
+/// A slot's row: its colour (a label painted), its pop-ups.
+struct Row {
+    swatch: HWND,
+    popups: [HWND; 5],
+    whos: Vec<Who>,
+}
 
 struct Ui {
+    scale: f64,
+    settings: Settings,
+    lobby: Lobby,
+    // The side.
+    user: HWND,
+    sign_in: HWND,
+    menu: HWND,
+    said: HWND,
+    pages: [HWND; 3],
+    // Games.
+    search: HWND,
+    filters: HWND,
+    filter_row: Vec<HWND>,
+    filters_shown: bool,
+    players: HWND,
+    layout: HWND,
+    hosted: HWND,
+    hide: HWND,
+    hidden_said: HWND,
+    tag_names: Vec<String>,
+    maps: HWND,
+    map_list: Vec<SiteMap>,
+    all_games: Vec<Hosted>,
+    maps_answered: u64,
+    map_about: HWND,
+    games: HWND,
+    game_list: Vec<Hosted>,
+    join: HWND,
+    host: HWND,
+    // Lobby.
+    room: HWND,
+    room_map: HWND,
+    not_in: HWND,
+    rows: Vec<Row>,
+    start: HWND,
+    leave: HWND,
+    room_drawn: Option<Room>,
+    joined_drawn: Option<String>,
+    // Warcraft III.
     path: HWND,
     status: HWND,
     play: HWND,
-    settings: Settings,
-    lobby: Lobby,
-    games: HWND,
-    maps: HWND,
-    join: HWND,
-    host: HWND,
-    start: HWND,
-    user: HWND,
-    sign_in: HWND,
-    said: HWND,
-    room: HWND,
+    // The chat.
+    chat_rooms: HWND,
+    room_ids: Vec<String>,
+    chat_log: HWND,
     chat: HWND,
-    say: HWND,
+    chat_drawn: (String, usize, String),
     drawn: u64,
-    game_ids: Vec<String>,
-    map_files: Vec<String>,
-}
-
-/// A drop-down list made again, the one at `keep` chosen.
-fn fill(h: HWND, items: &[String], keep: Option<usize>) {
-    unsafe {
-        SendMessageW(h, CB_RESETCONTENT, None, None);
-        for it in items {
-            let w = HSTRING::from(it.as_str());
-            SendMessageW(h, CB_ADDSTRING, None, Some(LPARAM(w.as_ptr() as isize)));
-        }
-        let k = keep.filter(|&k| k < items.len()).unwrap_or(0);
-        SendMessageW(h, CB_SETCURSEL, Some(WPARAM(k)), None);
-    }
-}
-
-fn chosen(h: HWND) -> Option<usize> {
-    let i = unsafe { SendMessageW(h, CB_GETCURSEL, None, None) }.0;
-    usize::try_from(i).ok()
-}
-
-/// The lobby as it is now, if it changed.
-fn draw_lobby(ui: &mut Ui) {
-    let v = ui.lobby.view();
-    if v.version == ui.drawn && v.version != 0 {
-        return;
-    }
-    ui.drawn = v.version;
-    let was = chosen(ui.games).and_then(|i| ui.game_ids.get(i).cloned());
-    let keep = v.joined.clone().or(was);
-    let ids: Vec<String> = v.games.iter().map(|g| g.id.clone()).collect();
-    let mut lines: Vec<String> = v.games.iter().map(game_line).collect();
-    if lines.is_empty() {
-        lines.push(t(Key::NoGames).into());
-    }
-    fill(ui.games, &lines, keep.and_then(|c| ids.iter().position(|i| *i == c)));
-    ui.game_ids = ids;
-    let files: Vec<String> = v.maps.iter().map(|m| m.file.clone()).collect();
-    if ui.map_files != files {
-        fill(ui.maps, &v.maps.iter().map(|m| format!("{} ({})", m.title, m.name)).collect::<Vec<_>>(), chosen(ui.maps));
-        ui.map_files = files;
-    }
-    let mine_waits = v.room.as_ref().is_some_and(|r| r.owner && r.lobby == "open");
-    let open = v.room.as_ref().is_some_and(|r| r.lobby == "open");
-    // Win32's static text wants CR LF.
-    set_text(ui.room, &v.room.as_ref().map(room_text).unwrap_or_default().replace('\n', "\r\n"));
-    set_text(ui.join, t(if v.joined.is_some() { Key::Leave } else { Key::Join }));
-    set_text(ui.user, &v.user.as_deref().map(|n| t(Key::SignedInAs).replace("{name}", n)).unwrap_or_default());
-    set_text(ui.said, &v.said);
-    unsafe {
-        let _ = EnableWindow(ui.games, !ui.game_ids.is_empty() && v.joined.is_none());
-        let _ = EnableWindow(ui.join, v.joined.is_some() || !ui.game_ids.is_empty());
-        let _ = EnableWindow(ui.host, v.user.is_some() && v.mine.is_none() && !ui.map_files.is_empty());
-        let _ = EnableWindow(ui.start, mine_waits);
-        let _ = EnableWindow(ui.chat, open);
-        let _ = EnableWindow(ui.say, open);
-        let _ = ShowWindow(ui.sign_in, if v.user.is_some() { SW_HIDE } else { SW_SHOW });
-    }
 }
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    /// The swatches' brushes (their labels' colour), apart from the state:
+    /// asked while the window draws.
+    static SWATCHES: RefCell<Vec<(HWND, HBRUSH)>> = const { RefCell::new(Vec::new()) };
+    /// The scale (the screen's DPI / 96) and the message font.
+    static FONTS: RefCell<(f64, HFONT)> = RefCell::new((1.0, HFONT::default()));
 }
 
 fn set_text(h: HWND, s: &str) {
@@ -119,17 +138,366 @@ fn set_text(h: HWND, s: &str) {
     }
 }
 
-/// The folder, what's there, whether Play can.
-fn show(ui: &Ui) {
-    set_text(ui.path, &ui.settings.game.as_deref().map(|g| g.display().to_string()).unwrap_or_default());
-    let (said, ready) = status(ui.settings.game.as_deref());
-    set_text(ui.status, &said);
+fn text(h: HWND) -> String {
     unsafe {
-        let _ = EnableWindow(ui.play, ready);
-        // Enter plays (a dialog's Enter presses the focused button).
-        if ready {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(ui.play));
+        let n = GetWindowTextLengthW(h) as usize;
+        let mut buf = vec![0u16; n + 1];
+        let n = GetWindowTextW(h, &mut buf) as usize;
+        String::from_utf16_lossy(&buf[..n])
+    }
+}
+
+fn shown(h: HWND, yes: bool) {
+    unsafe {
+        let _ = ShowWindow(h, if yes { SW_SHOW } else { SW_HIDE });
+    }
+}
+
+fn enabled(h: HWND, yes: bool) {
+    unsafe {
+        let _ = EnableWindow(h, yes);
+    }
+}
+
+// Combo boxes.
+
+/// A combo box's items made again only when they changed, `at` chosen
+/// (left as it is while its list is open).
+fn items(h: HWND, list: &[String], at: Option<usize>) {
+    unsafe {
+        if SendMessageW(h, CB_GETDROPPEDSTATE, None, None).0 != 0 {
+            return;
         }
+        let n = SendMessageW(h, CB_GETCOUNT, None, None).0.max(0) as usize;
+        let now: Vec<String> = (0..n)
+            .map(|i| {
+                let len = SendMessageW(h, CB_GETLBTEXTLEN, Some(WPARAM(i)), None).0.max(0) as usize;
+                let mut buf = vec![0u16; len + 1];
+                SendMessageW(h, CB_GETLBTEXT, Some(WPARAM(i)), Some(LPARAM(buf.as_mut_ptr() as isize)));
+                String::from_utf16_lossy(&buf[..len])
+            })
+            .collect();
+        if now != list {
+            SendMessageW(h, CB_RESETCONTENT, None, None);
+            for it in list {
+                let w = HSTRING::from(it.as_str());
+                SendMessageW(h, CB_ADDSTRING, None, Some(LPARAM(w.as_ptr() as isize)));
+            }
+        }
+        let i = at.filter(|&a| a < list.len()).unwrap_or(usize::MAX);
+        SendMessageW(h, CB_SETCURSEL, Some(WPARAM(i)), None);
+    }
+}
+
+fn chosen(h: HWND) -> Option<usize> {
+    usize::try_from(unsafe { SendMessageW(h, CB_GETCURSEL, None, None) }.0).ok()
+}
+
+// List views.
+
+/// Its columns, the last one taking what's left of `width`.
+fn columns(h: HWND, cols: &[(&str, Key, i32)], scale: f64, width: i32) {
+    let mut left = width - 24;
+    for (i, (_, key, w)) in cols.iter().enumerate() {
+        let w = if i + 1 == cols.len() { left.max(60) } else { *w };
+        left -= w;
+        let mut title: Vec<u16> = t(*key).encode_utf16().chain([0]).collect();
+        let c = LVCOLUMNW { mask: LVCF_TEXT | LVCF_WIDTH, cx: (w as f64 * scale) as i32, pszText: PWSTR(title.as_mut_ptr()), ..Default::default() };
+        unsafe { SendMessageW(h, LVM_INSERTCOLUMNW, Some(WPARAM(i)), Some(LPARAM(&c as *const _ as isize))) };
+    }
+}
+
+/// A list view's rows made again (a row's cells), `at` chosen.
+fn rows(h: HWND, cells: &[Vec<String>], at: Option<usize>) {
+    unsafe {
+        SendMessageW(h, LVM_DELETEALLITEMS, None, None);
+        for (r, row) in cells.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                let mut text: Vec<u16> = cell.encode_utf16().chain([0]).collect();
+                let item = LVITEMW { mask: LVIF_TEXT, iItem: r as i32, iSubItem: c as i32, pszText: PWSTR(text.as_mut_ptr()), ..Default::default() };
+                let msg = if c == 0 { LVM_INSERTITEMW } else { LVM_SETITEMTEXTW };
+                SendMessageW(h, msg, Some(WPARAM(r)), Some(LPARAM(&item as *const _ as isize)));
+            }
+        }
+    }
+    choose(h, at);
+}
+
+fn choose(h: HWND, at: Option<usize>) {
+    if list_chosen(h) == at {
+        return;
+    }
+    unsafe {
+        let both = LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0);
+        let off = LVITEMW { stateMask: both, ..Default::default() };
+        SendMessageW(h, LVM_SETITEMSTATE, Some(WPARAM(usize::MAX)), Some(LPARAM(&off as *const _ as isize)));
+        if let Some(a) = at {
+            let on = LVITEMW { state: both, stateMask: both, ..Default::default() };
+            SendMessageW(h, LVM_SETITEMSTATE, Some(WPARAM(a)), Some(LPARAM(&on as *const _ as isize)));
+            SendMessageW(h, LVM_ENSUREVISIBLE, Some(WPARAM(a)), Some(LPARAM(0)));
+        }
+    }
+}
+
+fn list_chosen(h: HWND) -> Option<usize> {
+    usize::try_from(unsafe { SendMessageW(h, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_SELECTED as isize))) }.0).ok()
+}
+
+impl Ui {
+    fn show_page(&self, page: Page) {
+        for (p, h) in PAGES.iter().zip(self.pages) {
+            shown(h, *p == page);
+        }
+        unsafe { SendMessageW(self.menu, LB_SETCURSEL, Some(WPARAM(page.index())), None) };
+    }
+
+    /// The folder, what's there, whether Play can.
+    fn show(&self) {
+        set_text(self.path, &self.settings.game.as_deref().map(|g| g.display().to_string()).unwrap_or_default());
+        let (said, ready) = status(self.settings.game.as_deref());
+        set_text(self.status, &said);
+        enabled(self.play, ready);
+    }
+
+    fn hosted_only(&self) -> bool {
+        unsafe { SendMessageW(self.hosted, BM_GETCHECK, None, None) }.0 == 1
+    }
+
+    /// The search, a filter or the hosted box changed: the maps asked again.
+    fn search(&self) {
+        let at = |h: HWND, list: &[&str]| chosen(h).and_then(|i| list.get(i)).copied().unwrap_or("").to_string();
+        let q = MapQuery { q: text(self.search), players: at(self.players, &common::PLAYERS), layout: at(self.layout, &common::LAYOUTS), hosted: self.hosted_only(), hide: self.settings.hide.clone() };
+        let on = !q.players.is_empty() || !q.layout.is_empty() || !q.hide.is_empty();
+        set_text(self.filters, &common::filters_title(on));
+        self.lobby.ask_maps(q);
+    }
+
+    /// The filters' row shown or not; the maps' table moved under it.
+    fn lay_filters(&self) {
+        for h in &self.filter_row {
+            shown(*h, self.filters_shown);
+        }
+        let top = if self.filters_shown { 170 } else { 100 };
+        let s = |v: i32| (v as f64 * self.scale).round() as i32;
+        unsafe {
+            let _ = SetWindowPos(self.maps, None, s(PAD), s(top), s(MID - 2 * PAD), s(460 - top), SWP_NOZORDER);
+        }
+    }
+
+    fn chosen_map(&self) -> Option<SiteMap> {
+        list_chosen(self.maps).and_then(|i| self.map_list.get(i).cloned())
+    }
+
+    /// The lobby as it is now, if it changed.
+    fn draw(&mut self) {
+        let v = self.lobby.view();
+        if v.version == self.drawn && v.version != 0 {
+            return;
+        }
+        self.drawn = v.version;
+        if self.joined_drawn != v.joined {
+            self.joined_drawn = v.joined.clone();
+            if v.joined.is_some() {
+                self.show_page(Page::Lobby);
+            }
+        }
+        let answered = v.maps_answered != self.maps_answered;
+        self.maps_answered = v.maps_answered;
+        if self.map_list != v.maps || self.all_games != v.games || answered {
+            let was = self.chosen_map().map(|m| m.post);
+            self.map_list = v.maps.clone();
+            self.all_games = v.games.clone();
+            let cells: Vec<Vec<String>> = v.maps.iter().map(|m| common::MAP_COLUMNS.iter().map(|(c, ..)| common::map_cell(m, c, &v.games)).collect()).collect();
+            rows(self.maps, &cells, was.and_then(|c| v.maps.iter().position(|m| m.post == c)));
+        }
+        self.draw_map(&v);
+        self.draw_room(v.room.as_ref());
+        self.draw_chat(&v);
+        set_text(self.said, &v.said);
+    }
+
+    /// The chosen map: its words, its games, the buttons, the chat's rooms.
+    fn draw_map(&mut self, v: &crate::lobby::View) {
+        let map = self.chosen_map();
+        let asked = common::Asked {
+            words: !text(self.search).trim().is_empty(),
+            filtered: chosen(self.players).unwrap_or(0) > 0 || chosen(self.layout).unwrap_or(0) > 0 || !self.settings.hide.is_empty(),
+            hosted: self.hosted_only(),
+        };
+        set_text(self.map_about, &common::about_map(map.as_ref(), self.map_list.len(), self.maps_answered > 0, &asked));
+        let was = list_chosen(self.games).and_then(|i| self.game_list.get(i).map(|g| g.id.clone()));
+        let (list, at) = common::map_games(v, map.as_ref().map(|m| m.post.as_str()), was.as_deref());
+        if self.game_list != list {
+            let cells: Vec<Vec<String>> = list.iter().map(|g| common::GAME_COLUMNS.iter().map(|(c, ..)| common::game_cell(g, c)).collect()).collect();
+            rows(self.games, &cells, at);
+            self.game_list = list;
+        } else {
+            choose(self.games, at);
+        }
+        self.buttons(v);
+        self.draw_rooms(v);
+    }
+
+    fn buttons(&self, v: &crate::lobby::View) {
+        let b = common::buttons(v, list_chosen(self.games).is_some(), !self.game_list.is_empty(), list_chosen(self.maps).is_some());
+        set_text(self.join, b.join);
+        enabled(self.join, b.join_enabled);
+        shown(self.join, b.join_shown);
+        enabled(self.host, b.host_enabled);
+        enabled(self.start, b.start_enabled);
+        shown(self.leave, b.leave_shown);
+        enabled(self.games, b.games_enabled);
+        set_text(self.user, &b.user);
+        set_text(self.sign_in, b.sign_in);
+    }
+
+    fn draw_rooms(&mut self, v: &crate::lobby::View) {
+        let r = common::rooms(v, self.chosen_map().as_ref(), &self.room_ids);
+        items(self.chat_rooms, &r.titles, Some(r.shown));
+        self.lobby.chat_rooms(&r.ids, &r.ids[r.shown]);
+        self.room_ids = r.ids;
+    }
+
+    fn draw_chat(&mut self, v: &crate::lobby::View) {
+        let now = common::chat_key(v);
+        if self.chat_drawn == now {
+            return;
+        }
+        self.chat_drawn = now;
+        // Win32's edit wants CR LF; the last line in view.
+        set_text(self.chat_log, &common::chat_lines(v).join("\r\n"));
+        unsafe { SendMessageW(self.chat_log, WM_VSCROLL, Some(WPARAM(SB_BOTTOM.0 as usize)), None) };
+    }
+
+    fn draw_room(&mut self, room: Option<&Room>) {
+        if self.room_drawn.as_ref() == room {
+            return;
+        }
+        self.room_drawn = room.cloned();
+        let (title, sub) = common::room_title(room);
+        set_text(self.room, &title);
+        set_text(self.room_map, &sub);
+        shown(self.not_in, room.is_none());
+        let slots = room.map(common::slot_rows).unwrap_or_default();
+        for (i, row) in self.rows.iter_mut().enumerate() {
+            let slot = slots.get(i);
+            let taken = slot.is_some_and(|s| s.taken);
+            shown(row.swatch, slot.is_some());
+            shown(row.popups[0], slot.is_some());
+            for p in &row.popups[1..] {
+                shown(*p, taken);
+            }
+            let Some(s) = slot else { continue };
+            let choices = [&s.who, &s.team, &s.color, &s.race, &s.handicap];
+            for (p, c) in row.popups.iter().zip(choices).take(if taken { 5 } else { 1 }) {
+                items(*p, &c.items, c.at);
+                enabled(*p, c.enabled);
+            }
+            row.whos = s.whos.clone();
+            // The colour; an open slot's paled (as macOS's at 35%).
+            let (r, g, b) = s.rgb;
+            let pale = |c: u8| if taken { c } else { (c as f64 * 0.35 + 255.0 * 0.65) as u8 };
+            let brush = unsafe { CreateSolidBrush(COLORREF(pale(r) as u32 | (pale(g) as u32) << 8 | (pale(b) as u32) << 16)) };
+            SWATCHES.with_borrow_mut(|sw| {
+                if let Some(at) = sw.iter_mut().find(|(h, _)| *h == row.swatch) {
+                    unsafe {
+                        let _ = DeleteObject(at.1.into());
+                    }
+                    at.1 = brush;
+                } else {
+                    sw.push((row.swatch, brush));
+                }
+            });
+            unsafe {
+                let _ = InvalidateRect(Some(row.swatch), None, true);
+            }
+        }
+    }
+
+    /// The hidden sets: the pop-up's items (its title chosen), the line.
+    fn draw_hidden(&self) {
+        items(self.hide, &common::hide_items(&self.settings.hide), Some(0));
+        set_text(self.hidden_said, &common::hidden_said(&self.settings.hide));
+    }
+
+    /// A control said something (`id`, `code`: its notice).
+    fn command(&mut self, id: usize, code: u32) {
+        match (id, code) {
+            (SIGN_IN, _) => {
+                if self.lobby.view().user.is_some() {
+                    self.lobby.sign_out()
+                } else {
+                    self.lobby.sign_in()
+                }
+            }
+            (MENU, LBN_SELCHANGE) => {
+                let i = unsafe { SendMessageW(self.menu, LB_GETCURSEL, None, None) }.0;
+                if let Some(p) = usize::try_from(i).ok().and_then(|i| PAGES.get(i)) {
+                    self.show_page(*p);
+                }
+            }
+            (SEARCH, EN_CHANGE) => self.search(),
+            (FILTERS, BN_CLICKED) => {
+                self.filters_shown = !self.filters_shown;
+                self.lay_filters();
+            }
+            (HOSTED, BN_CLICKED) | (PLAYERS | LAYOUT, CBN_SELCHANGE) => self.search(),
+            (JOIN, BN_CLICKED) => self.join(),
+            (HOST, BN_CLICKED) => {
+                if let Some(file) = self.chosen_map().map(|m| m.file) {
+                    let (dir, play) = lobby_game();
+                    self.lobby.host(&file, dir, play);
+                }
+            }
+            (START, BN_CLICKED) => self.lobby.start_mine(),
+            (LEAVE, BN_CLICKED) => self.lobby.leave(),
+            (ROOMS, CBN_SELCHANGE) => {
+                if let Some(room) = chosen(self.chat_rooms).and_then(|i| self.room_ids.get(i)).cloned() {
+                    self.lobby.chat_rooms(&self.room_ids, &room);
+                    self.drawn = 0;
+                    self.draw();
+                }
+            }
+            (SAY, BN_CLICKED) => self.say(),
+            // Enter: said, when in the chat's line.
+            (1, _) => {
+                if unsafe { GetFocus() } == self.chat {
+                    self.say();
+                }
+            }
+            (PLAY, BN_CLICKED) => {
+                if let Some(crate::Game::Ready(_, exe)) = self.settings.game.as_deref().map(check) {
+                    set_text(self.status, &play(&exe).map_or_else(|e| e, |()| t(Key::Started).to_string()));
+                }
+            }
+            (n, CBN_SELCHANGE) if (SLOTS..SLOTS + ROWS * 5).contains(&n) => {
+                let (row, what) = ((n - SLOTS) / 5, (n - SLOTS) % 5);
+                let Some(k) = chosen(self.rows[row].popups[what]) else { return };
+                // Drawn again from the site's answer (a choice refused put back).
+                self.room_drawn = Some(Room::default());
+                if what == 0 {
+                    common::slot_who(&self.lobby, row, self.rows[row].whos.get(k).copied());
+                } else {
+                    self.lobby.set_slot(row, SLOT_WHAT[what], common::slot_value(SLOT_WHAT[what], k));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn join(&self) {
+        if self.lobby.view().joined.is_some() {
+            return self.lobby.leave();
+        }
+        if let Some(id) = list_chosen(self.games).and_then(|i| self.game_list.get(i).map(|g| g.id.clone())) {
+            let (dir, play) = lobby_game();
+            self.lobby.join(&id, dir, play);
+        }
+    }
+
+    fn say(&self) {
+        self.lobby.chat_say(&text(self.chat));
+        set_text(self.chat, "");
     }
 }
 
@@ -146,72 +514,71 @@ fn choose_folder(owner: HWND) -> Option<String> {
     }
 }
 
+/// The state, if the window isn't drawing (a notice sent while it draws
+/// is its own doing: not acted on).
+fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    UI.with(|u| u.try_borrow_mut().ok().and_then(|mut u| u.as_mut().map(f)))
+}
+
+/// The labels on the window's own background (not the dialogs' grey); a
+/// swatch its colour.
+fn label_color(wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        let dc = HDC(wparam.0 as *mut _);
+        SetBkMode(dc, TRANSPARENT);
+        let h = HWND(lparam.0 as *mut _);
+        let swatch = SWATCHES.with_borrow(|sw| sw.iter().find(|(s, _)| *s == h).map(|(_, b)| *b));
+        LRESULT(swatch.unwrap_or_else(|| GetSysColorBrush(COLOR_WINDOW)).0 as isize)
+    }
+}
+
 extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_COMMAND => {
-            match wparam.0 & 0xFFFF {
-                CHOOSE => {
+            let (id, code) = (wparam.0 & 0xFFFF, ((wparam.0 >> 16) & 0xFFFF) as u32);
+            match (id, code) {
+                (CHOOSE, BN_CLICKED) => {
                     if let Some(folder) = choose_folder(hwnd) {
-                        UI.with_borrow_mut(|ui| {
-                            let ui = ui.as_mut().unwrap();
+                        with_ui(|ui| {
                             ui.settings.game = Some(folder.into());
                             if let Err(e) = ui.settings.save() {
                                 eprintln!("wc3-launcher: settings not saved: {e}");
                             }
-                            show(ui);
+                            ui.show();
                         });
                     }
                 }
-                JOIN => UI.with_borrow(|ui| {
-                    let ui = ui.as_ref().unwrap();
-                    if ui.lobby.view().joined.is_some() {
-                        return ui.lobby.leave();
-                    }
-                    if let Some(id) = chosen(ui.games).and_then(|i| ui.game_ids.get(i)) {
-                        let (dir, play) = lobby_game();
-                        ui.lobby.join(id, dir, play);
-                    }
-                }),
-                HOST => UI.with_borrow(|ui| {
-                    let ui = ui.as_ref().unwrap();
-                    if let Some(file) = chosen(ui.maps).and_then(|i| ui.map_files.get(i)) {
-                        let (dir, play) = lobby_game();
-                        ui.lobby.host(file, dir, play);
-                    }
-                }),
-                START => UI.with_borrow(|ui| ui.as_ref().unwrap().lobby.start_mine()),
-                SIGN_IN => UI.with_borrow(|ui| ui.as_ref().unwrap().lobby.sign_in()),
-                SAY => UI.with_borrow(|ui| {
-                    let ui = ui.as_ref().unwrap();
-                    let mut buf = [0u16; 512];
-                    let n = unsafe { GetWindowTextW(ui.chat, &mut buf) } as usize;
-                    ui.lobby.say_in_lobby(&String::from_utf16_lossy(&buf[..n]));
-                    set_text(ui.chat, "");
-                }),
-                PLAY => UI.with_borrow(|ui| {
-                    let ui = ui.as_ref().unwrap();
-                    if let Some(crate::Game::Ready(_, exe)) = ui.settings.game.as_deref().map(check) {
-                        set_text(ui.status, &play(&exe).map_or_else(|e| e, |()| t(Key::Started).to_string()));
-                    }
-                }),
+                (HIDE, CBN_SELCHANGE) => hide_chosen(hwnd),
+                _ => {
+                    with_ui(|ui| ui.command(id, code));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_NOTIFY => {
+            let h = unsafe { &*(lparam.0 as *const NMHDR) };
+            match (h.idFrom, h.code) {
+                (MAPS, LVN_ITEMCHANGED) => {
+                    with_ui(|ui| {
+                        let v = ui.lobby.view();
+                        ui.draw_map(&v);
+                    });
+                }
+                (GAMES, LVN_ITEMCHANGED) => {
+                    with_ui(|ui| ui.buttons(&ui.lobby.view()));
+                }
+                (GAMES, NM_DBLCLK) => {
+                    with_ui(|ui| ui.join());
+                }
                 _ => {}
             }
             LRESULT(0)
         }
         WM_TIMER => {
-            UI.with_borrow_mut(|ui| {
-                if let Some(ui) = ui.as_mut() {
-                    draw_lobby(ui);
-                }
-            });
+            with_ui(|ui| ui.draw());
             LRESULT(0)
         }
-        // The labels on the window's own background (not the dialogs' grey).
-        WM_CTLCOLORSTATIC => unsafe {
-            let dc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-            windows::Win32::Graphics::Gdi::SetBkMode(dc, windows::Win32::Graphics::Gdi::TRANSPARENT);
-            LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
-        },
+        WM_CTLCOLORSTATIC => label_color(wparam, lparam),
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
@@ -220,102 +587,402 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
     }
 }
 
+/// A page: its controls' notices sent on to the main window.
+extern "system" fn page_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND | WM_NOTIFY | WM_CTLCOLORSTATIC => unsafe { SendMessageW(GetParent(hwnd).unwrap_or_default(), msg, Some(wparam), Some(lparam)) },
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// The hidden sets' pop-up chosen: New set… (asked), a set shown again.
+fn hide_chosen(hwnd: HWND) {
+    let Some((at, names)) = with_ui(|ui| (chosen(ui.hide), ui.tag_names.clone())) else { return };
+    match at {
+        Some(1) => {
+            with_ui(|ui| ui.draw_hidden());
+            let names = if names.is_empty() { crate::lobby::tags().unwrap_or_default() } else { names };
+            let set = ask_set(hwnd, &names);
+            with_ui(|ui| {
+                ui.tag_names = names;
+                if let Some(set) = set {
+                    common::add_set(&mut ui.settings, set);
+                    ui.draw_hidden();
+                    ui.search();
+                }
+            });
+        }
+        Some(n) if n >= 2 => {
+            with_ui(|ui| {
+                common::remove_set(&mut ui.settings, n - 2);
+                ui.draw_hidden();
+                ui.search();
+            });
+        }
+        _ => {}
+    }
+}
+
+// A new set of tags to hide: its own small window, modal.
+
+const SET_EDIT: usize = 300;
+const SET_LIST: usize = 301;
+
+struct Asking {
+    edit: HWND,
+    list: HWND,
+    note: HWND,
+    names: Vec<String>,
+    offered: Vec<String>,
+    /// None: still asked; Some(None): cancelled.
+    answer: Option<Option<Vec<String>>>,
+}
+
+thread_local! {
+    static ASKING: RefCell<Option<Asking>> = const { RefCell::new(None) };
+    /// A tag offered and clicked: the line it makes (set after the click's
+    /// notice, its own EN_CHANGE then coming to a free state).
+    static NEXT: RefCell<Option<(HWND, String)>> = const { RefCell::new(None) };
+}
+
+extern "system" fn set_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let (id, code) = (wparam.0 & 0xFFFF, ((wparam.0 >> 16) & 0xFFFF) as u32);
+            ASKING.with(|a| {
+                let Ok(mut a) = a.try_borrow_mut() else { return };
+                let Some(a) = a.as_mut() else { return };
+                match (id, code) {
+                    // Enter, OK: each tag checked on the site.
+                    (1, _) => match common::typed_set(&text(a.edit)) {
+                        Ok(set) => a.answer = Some(set),
+                        Err(e) => set_text(a.note, &e),
+                    },
+                    (2, _) => a.answer = Some(None),
+                    // The site's tags offered as the last one's typed.
+                    (SET_EDIT, EN_CHANGE) => {
+                        let typed = text(a.edit);
+                        let part = typed.rsplit(',').next().unwrap_or("").trim().to_string();
+                        a.offered = if part.trim_start_matches('#').is_empty() { Vec::new() } else { common::completions(&a.names, &part) };
+                        unsafe {
+                            SendMessageW(a.list, LB_RESETCONTENT, None, None);
+                            for n in &a.offered {
+                                let w = HSTRING::from(format!("#{n}"));
+                                SendMessageW(a.list, LB_ADDSTRING, None, Some(LPARAM(w.as_ptr() as isize)));
+                            }
+                        }
+                    }
+                    // One clicked: put in for the part typed.
+                    (SET_LIST, LBN_SELCHANGE) => {
+                        let i = unsafe { SendMessageW(a.list, LB_GETCURSEL, None, None) }.0;
+                        if let Some(name) = usize::try_from(i).ok().and_then(|i| a.offered.get(i)).cloned() {
+                            let typed = text(a.edit);
+                            let head = typed.rfind(',').map_or(String::new(), |i| format!("{}, ", typed[..i].trim_end()));
+                            NEXT.with_borrow_mut(|n| *n = Some((a.edit, format!("{head}{name}, "))));
+                            unsafe {
+                                let _ = PostMessageW(Some(hwnd), WM_APP, WPARAM(0), LPARAM(0));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            });
+            LRESULT(0)
+        }
+        WM_APP => {
+            if let Some((edit, now)) = NEXT.with_borrow_mut(|n| n.take()) {
+                set_text(edit, &now);
+                unsafe {
+                    let len = now.encode_utf16().count();
+                    SendMessageW(edit, EM_SETSEL, Some(WPARAM(len)), Some(LPARAM(len as isize)));
+                    let _ = SetFocus(Some(edit));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CTLCOLORSTATIC => label_color(wparam, lparam),
+        WM_CLOSE => {
+            ASKING.with_borrow_mut(|a| {
+                if let Some(a) = a.as_mut() {
+                    a.answer = Some(None);
+                }
+            });
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Asked over `owner` (it disabled meanwhile): the set typed and checked,
+/// none if cancelled or nothing typed.
+fn ask_set(owner: HWND, names: &[String]) -> Option<Vec<String>> {
+    let (scale, font) = FONTS.with_borrow(|f| (f.0, f.1));
+    let (w, h) = (440, 260);
+    unsafe {
+        let instance = GetModuleHandleW(None).unwrap();
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+        let mut r = RECT { left: 0, top: 0, right: (w as f64 * scale) as i32, bottom: (h as f64 * scale) as i32 };
+        let _ = AdjustWindowRect(&mut r, style, false);
+        let mut o = RECT::default();
+        let _ = GetWindowRect(owner, &mut o);
+        let (ow, oh) = (r.right - r.left, r.bottom - r.top);
+        let x = o.left + ((o.right - o.left) - ow) / 2;
+        let y = o.top + ((o.bottom - o.top) - oh) / 3;
+        let dialog = CreateWindowExW(WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT, w!("WC3LauncherSet"), &HSTRING::from(t(Key::HideTags)), style, x, y, ow, oh, Some(owner), None, Some(instance.into()), None).unwrap();
+        let st = w!("STATIC");
+        child(dialog, st, t(Key::HideTagsAbout), 0, 0, (16, 14, w - 32, 54), scale, font);
+        let edit = child(dialog, w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32, SET_EDIT, (16, 72, w - 32, 24), scale, font);
+        let list = child(dialog, w!("LISTBOX"), "", (LBS_NOTIFY as u32) | WS_VSCROLL.0 | WS_BORDER.0, SET_LIST, (16, 100, w - 32, 90), scale, font);
+        let note = child(dialog, st, "", 0, 0, (16, 194, w - 32, 22), scale, font);
+        child(dialog, w!("BUTTON"), t(Key::Cancel), BS_PUSHBUTTON as u32 | WS_TABSTOP.0, 2, (w - 220, h - 40, 100, 28), scale, font);
+        child(dialog, w!("BUTTON"), t(Key::Ok), BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0, 1, (w - 112, h - 40, 96, 28), scale, font);
+        ASKING.with_borrow_mut(|a| *a = Some(Asking { edit, list, note, names: names.to_vec(), offered: Vec::new(), answer: None }));
+        let _ = EnableWindow(owner, false);
+        let _ = ShowWindow(dialog, SW_SHOW);
+        let _ = SetFocus(Some(edit));
+        let mut msg = MSG::default();
+        while ASKING.with_borrow(|a| a.as_ref().is_some_and(|a| a.answer.is_none())) && GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if !IsDialogMessageW(dialog, &msg).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let _ = EnableWindow(owner, true);
+        let _ = DestroyWindow(dialog);
+        let _ = SetForegroundWindow(owner);
+        ASKING.with_borrow_mut(|a| a.take()).and_then(|a| a.answer).flatten()
+    }
+}
+
 /// A child control of `class` at (x, y, w, h) in 96-DPI units.
+#[allow(clippy::too_many_arguments)]
 fn child(parent: HWND, class: PCWSTR, text: &str, style: u32, id: usize, r: (i32, i32, i32, i32), scale: f64, font: HFONT) -> HWND {
     let s = |v: i32| (v as f64 * scale).round() as i32;
     unsafe {
-        let h = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            class,
-            &HSTRING::from(text),
-            WINDOW_STYLE(style) | WS_CHILD | WS_VISIBLE,
-            s(r.0),
-            s(r.1),
-            s(r.2),
-            s(r.3),
-            Some(parent),
-            Some(HMENU(id as *mut _)),
-            None,
-            None,
-        )
-        .unwrap();
+        let h = CreateWindowExW(WINDOW_EX_STYLE(0), class, &HSTRING::from(text), WINDOW_STYLE(style) | WS_CHILD | WS_VISIBLE, s(r.0), s(r.1), s(r.2), s(r.3), Some(parent), Some(HMENU(id as *mut _)), None, None).unwrap();
         SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
         h
     }
 }
 
+/// A list view in report mode, a row chosen at a time.
+fn table(parent: HWND, id: usize, r: (i32, i32, i32, i32), cols: &[(&str, Key, i32)], scale: f64, font: HFONT) -> HWND {
+    let style = (LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER) as u32;
+    let h = child(parent, WC_LISTVIEWW, "", style | WS_BORDER.0 | WS_TABSTOP.0, id, r, scale, font);
+    let ex = (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as usize;
+    unsafe { SendMessageW(h, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(ex)), Some(LPARAM(ex as isize))) };
+    columns(h, cols, scale, r.2);
+    h
+}
+
 pub fn run() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES });
+        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES });
         let instance = GetModuleHandleW(None).unwrap();
         let class = w!("WC3Launcher");
         // The icon (resource 1, launcher.rc) at the sizes the system asks.
         let icon = |w: SYSTEM_METRICS_INDEX, h: SYSTEM_METRICS_INDEX| {
             LoadImageW(Some(instance.into()), PCWSTR(1 as _), IMAGE_ICON, GetSystemMetrics(w), GetSystemMetrics(h), LR_DEFAULTCOLOR).map(|i| HICON(i.0)).unwrap_or_default()
         };
-        RegisterClassExW(&WNDCLASSEXW {
+        let cursor = LoadCursorW(None, IDC_ARROW).unwrap();
+        let background = GetSysColorBrush(COLOR_WINDOW);
+        let class_of = |name: PCWSTR, proc: WNDPROC, with_icon: bool| WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(proc),
+            lpfnWndProc: proc,
             hInstance: instance.into(),
-            lpszClassName: class,
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap(),
-            hIcon: icon(SM_CXICON, SM_CYICON),
-            hIconSm: icon(SM_CXSMICON, SM_CYSMICON),
-            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
+            lpszClassName: name,
+            hCursor: cursor,
+            hIcon: if with_icon { icon(SM_CXICON, SM_CYICON) } else { HICON::default() },
+            hIconSm: if with_icon { icon(SM_CXSMICON, SM_CYSMICON) } else { HICON::default() },
+            hbrBackground: background,
             ..Default::default()
-        });
+        };
+        RegisterClassExW(&class_of(class, Some(proc), true));
+        let page_class = w!("WC3LauncherPage");
+        RegisterClassExW(&class_of(page_class, Some(page_proc), false));
+        RegisterClassExW(&class_of(w!("WC3LauncherSet"), Some(set_proc), true));
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, &HSTRING::from(t(Key::Title)), style, CW_USEDEFAULT, CW_USEDEFAULT, 0, 0, None, None, Some(instance.into()), None).unwrap();
-        // Sized for the screen's DPI, centred on it.
-        let scale = GetDpiForWindow(hwnd) as f64 / 96.0;
-        let (w, h) = (560, 500);
-        let mut r = RECT { left: 0, top: 0, right: (w as f64 * scale) as i32, bottom: (h as f64 * scale) as i32 };
+        let hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, class, &HSTRING::from(t(Key::Title)), style, CW_USEDEFAULT, CW_USEDEFAULT, 0, 0, None, None, Some(instance.into()), None).unwrap();
+        // Sized for the screen's DPI (smaller where it wouldn't fit the
+        // screen's work area), centred on it.
+        let mut work = RECT::default();
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let fit = ((work.right - work.left) as f64 * 0.96 / W as f64).min((work.bottom - work.top) as f64 * 0.92 / H as f64);
+        let scale = (GetDpiForWindow(hwnd) as f64 / 96.0).min(fit);
+        let mut r = RECT { left: 0, top: 0, right: (W as f64 * scale) as i32, bottom: (H as f64 * scale) as i32 };
         let _ = AdjustWindowRect(&mut r, style, false);
         let (ow, oh) = (r.right - r.left, r.bottom - r.top);
-        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-        let _ = SetWindowPos(hwnd, None, (sw - ow) / 2, (sh - oh) / 2, ow, oh, SWP_NOZORDER);
+        let (x, y) = (work.left + ((work.right - work.left) - ow).max(0) / 2, work.top + ((work.bottom - work.top) - oh).max(0) / 2);
+        let _ = SetWindowPos(hwnd, None, x, y, ow, oh, SWP_NOZORDER);
 
+        // The message font; bold for the user's name, larger for a page's title.
         let mut m = NONCLIENTMETRICSW { cbSize: size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
         let _ = SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, m.cbSize, Some(&mut m as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-        m.lfMessageFont.lfHeight = (m.lfMessageFont.lfHeight as f64 * scale / (GetDpiForWindow(GetDesktopWindow()) as f64 / 96.0)).round() as i32;
-        let font = CreateFontIndirectW(&m.lfMessageFont);
+        let mut lf = m.lfMessageFont;
+        lf.lfHeight = (lf.lfHeight as f64 * scale / (GetDpiForWindow(GetDesktopWindow()) as f64 / 96.0)).round() as i32;
+        let font = CreateFontIndirectW(&lf);
+        let mut bold_lf = lf;
+        bold_lf.lfWeight = 700;
+        let bold = CreateFontIndirectW(&bold_lf);
+        let mut big_lf = bold_lf;
+        big_lf.lfHeight = (lf.lfHeight as f64 * 1.9).round() as i32;
+        let big = CreateFontIndirectW(&big_lf);
+        FONTS.with_borrow_mut(|f| *f = (scale, font));
+        let set_font = |h: HWND, f: HFONT| {
+            SendMessageW(h, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
+        };
 
         let st = w!("STATIC");
         let bt = w!("BUTTON");
-        child(hwnd, st, t(Key::Folder), 0, 0, (20, 26, 100, 20), scale, font);
-        let path = child(hwnd, st, "", PATH_ELLIPSIS, 0, (120, 26, w - 250, 20), scale, font);
-        child(hwnd, bt, t(Key::Choose), BS_PUSHBUTTON as u32 | WS_TABSTOP.0, CHOOSE, (w - 125, 20, 110, 30), scale, font);
-        let status = child(hwnd, st, "", 0, 0, (20, 64, w - 160, 36), scale, font);
-        let play = child(hwnd, bt, t(Key::Play), BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0, PLAY, (w - 125, 60, 110, 30), scale, font);
-        // The lobby.
         let cb = w!("COMBOBOX");
-        let list = CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0;
+        let ed = w!("EDIT");
         let push = BS_PUSHBUTTON as u32 | WS_TABSTOP.0;
-        child(hwnd, st, "", ETCHED_LINE, 0, (20, 108, w - 40, 2), scale, font);
-        let user = child(hwnd, st, "", 0, 0, (20, 126, w - 160, 20), scale, font);
-        let sign_in = child(hwnd, bt, t(Key::SignIn), push, SIGN_IN, (w - 125, 120, 110, 30), scale, font);
-        child(hwnd, st, t(Key::Games), 0, 0, (20, 160, w - 40, 20), scale, font);
-        let games = child(hwnd, cb, "", list, 0, (20, 182, w - 160, 240), scale, font);
-        let join = child(hwnd, bt, t(Key::Join), push, JOIN, (w - 125, 180, 110, 30), scale, font);
-        let maps = child(hwnd, cb, "", list, 0, (20, 220, w - 270, 240), scale, font);
-        let host = child(hwnd, bt, t(Key::Host), push, HOST, (w - 245, 218, 110, 30), scale, font);
-        let start = child(hwnd, bt, t(Key::Start), push, START, (w - 125, 218, 110, 30), scale, font);
-        let said = child(hwnd, st, "", 0, 0, (20, 258, w - 40, 44), scale, font);
-        // The joined game's lobby: its players and chat.
-        let room = child(hwnd, st, "", 0, 0, (20, 306, w - 40, 144), scale, font);
-        let chat = child(hwnd, w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32, 0, (20, 462, w - 160, 24), scale, font);
-        let say = child(hwnd, bt, t(Key::Say), push, SAY, (w - 125, 459, 110, 30), scale, font);
+        let list = CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0;
+        let ellipsis = END_ELLIPSIS;
+        let heading = |parent: HWND, text: &str| {
+            let h = child(parent, st, text, ellipsis, 0, (PAD, 16, MID - 2 * PAD, 40), scale, font);
+            set_font(h, big);
+            h
+        };
 
-        UI.with_borrow_mut(|ui| {
-            let settings = Settings::load();
-            let lobby = Lobby::start(settings.token.clone());
-            let mut u = Ui { path, status, play, settings, lobby, games, maps, join, host, start, user, sign_in, said, room, chat, say, drawn: 0, game_ids: vec![], map_files: vec![] };
-            show(&u);
-            draw_lobby(&mut u);
-            *ui = Some(u);
-        });
-        SetTimer(Some(hwnd), 1, 500, None);
+        // The side: the user, Sign in (out), the menu, what was done last.
+        let user = child(hwnd, st, "", ellipsis, 0, (22, 22, SIDE - 40, 22), scale, font);
+        set_font(user, bold);
+        let sign_in = child(hwnd, bt, t(Key::SignIn), push, SIGN_IN, (16, 50, SIDE - 32, 30), scale, font);
+        let menu = child(hwnd, w!("LISTBOX"), "", LBS_NOTIFY as u32 | WS_TABSTOP.0, MENU, (16, 96, SIDE - 32, 100), scale, font);
+        SendMessageW(menu, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM((30.0 * scale) as isize)));
+        for p in PAGES {
+            let w = HSTRING::from(format!("  {}", p.title()));
+            SendMessageW(menu, LB_ADDSTRING, None, Some(LPARAM(w.as_ptr() as isize)));
+        }
+        let said = child(hwnd, st, "", 0, 0, (16, H - 120, SIDE - 32, 104), scale, font);
+        child(hwnd, st, "", ETCHED_VERT, 0, (SIDE, 0, 2, H), scale, font);
+        child(hwnd, st, "", ETCHED_VERT, 0, (SIDE + MID, 0, 2, H), scale, font);
+
+        // The pages, each a window of its own in the middle column.
+        let page = || CreateWindowExW(WS_EX_CONTROLPARENT, page_class, w!(""), WS_CHILD | WS_CLIPCHILDREN, (SIDE as f64 * scale) as i32 + 2, 0, (MID as f64 * scale) as i32 - 2, (H as f64 * scale) as i32, Some(hwnd), None, Some(instance.into()), None).unwrap();
+        let right = MID - PAD;
+        let wide = MID - 2 * PAD;
+
+        // Games: the site's maps (searched, filtered, the hosted only), the chosen one's games.
+        let games_page = page();
+        heading(games_page, Page::Games.title());
+        let search = child(games_page, ed, "", WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32, SEARCH, (PAD, 64, 240, 26), scale, font);
+        let cue = HSTRING::from(t(Key::SearchMaps));
+        SendMessageW(search, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+        let filters = child(games_page, bt, t(Key::Filters), push, FILTERS, (PAD + 250, 62, 110, 30), scale, font);
+        let hosted = child(games_page, bt, t(Key::HostedOnly), BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, HOSTED, (PAD + 374, 64, wide - 374, 26), scale, font);
+        let players_label = child(games_page, st, t(Key::ColPlayers), 0, 0, (PAD, 108, 70, 20), scale, font);
+        let players = child(games_page, cb, "", list, PLAYERS, (PAD + 72, 104, 110, 300), scale, font);
+        let layout_label = child(games_page, st, t(Key::ColType), 0, 0, (PAD + 200, 108, 50, 20), scale, font);
+        let layout = child(games_page, cb, "", list, LAYOUT, (PAD + 252, 104, 150, 300), scale, font);
+        let hide = child(games_page, cb, "", list, HIDE, (PAD, 136, 200, 300), scale, font);
+        let hidden_said = child(games_page, st, "", ellipsis, 0, (PAD + 210, 140, wide - 210, 20), scale, font);
+        items(players, &common::players_items(), Some(0));
+        items(layout, &common::layout_items(), Some(0));
+        let maps = table(games_page, MAPS, (PAD, 100, wide, 360), &common::MAP_COLUMNS, scale, font);
+        let map_about = child(games_page, st, "", 0, 0, (PAD, 468, wide, 54), scale, font);
+        let games = table(games_page, GAMES, (PAD, 528, wide, 130), &common::GAME_COLUMNS, scale, font);
+        let join = child(games_page, bt, t(Key::Join), push, JOIN, (right - 240, H - 50, 110, 30), scale, font);
+        let host = child(games_page, bt, t(Key::Host), push, HOST, (right - 110, H - 50, 110, 30), scale, font);
+
+        // Lobby: the joined game's name, its map (the countdown), a row a slot.
+        let lobby_page = page();
+        let room = heading(lobby_page, t(Key::MenuLobby));
+        let room_map = child(lobby_page, st, "", 0, 0, (PAD, 60, wide, 20), scale, font);
+        let not_in = child(lobby_page, st, t(Key::NotInGame), 0, 0, (PAD, 90, wide, 40), scale, font);
+        let mut slot_rows = Vec::new();
+        for i in 0..ROWS {
+            let y = 90 + i as i32 * 32;
+            let swatch = child(lobby_page, st, "", 0, 0, (PAD, y + 4, 14, 18), scale, font);
+            let at = [(PAD + 22, 170), (PAD + 198, 100), (PAD + 304, 110), (PAD + 420, 92), (PAD + 518, 66)];
+            let popups = std::array::from_fn(|k| child(lobby_page, cb, "", list, SLOTS + i * 5 + k, (at[k].0, y, at[k].1, 300), scale, font));
+            shown(swatch, false);
+            for p in popups {
+                shown(p, false);
+            }
+            slot_rows.push(Row { swatch, popups, whos: Vec::new() });
+        }
+        let leave = child(lobby_page, bt, t(Key::Leave), push, LEAVE, (right - 240, H - 50, 110, 30), scale, font);
+        let start = child(lobby_page, bt, t(Key::Start), push, START, (right - 110, H - 50, 110, 30), scale, font);
+
+        // Warcraft III: the folder, what's there, Play.
+        let game_page = page();
+        heading(game_page, t(Key::MenuGame));
+        child(game_page, st, t(Key::Folder), 0, 0, (PAD, 70, wide, 20), scale, font);
+        let path = child(game_page, st, "", PATH_ELLIPSIS, 0, (PAD, 94, wide, 20), scale, font);
+        child(game_page, bt, t(Key::Choose), push, CHOOSE, (PAD, 122, 130, 30), scale, font);
+        let status_label = child(game_page, st, "", 0, 0, (PAD, 166, wide, 40), scale, font);
+        let play_button = child(game_page, bt, t(Key::Play), push, PLAY, (PAD, 212, 130, 30), scale, font);
+
+        // The chat: its room, its lines, a line to say.
+        let cx = SIDE + MID + 16;
+        let cw = CHAT - 32;
+        let chat_rooms = child(hwnd, cb, "", list, ROOMS, (cx, 20, cw, 300), scale, font);
+        let log_style = WS_BORDER.0 | WS_VSCROLL.0 | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32;
+        let chat_log = child(hwnd, ed, "", log_style, 0, (cx, 56, cw, H - 56 - 64), scale, font);
+        let chat = child(hwnd, ed, "", WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32, CHAT_LINE, (cx, H - 48, cw - 84, 26), scale, font);
+        child(hwnd, bt, t(Key::Say), push, SAY, (cx + cw - 76, H - 50, 76, 30), scale, font);
+
+        let settings = Settings::load();
+        let lobby = Lobby::start(settings.token.clone());
+        let mut ui = Ui {
+            scale,
+            settings,
+            lobby,
+            user,
+            sign_in,
+            menu,
+            said,
+            pages: [games_page, lobby_page, game_page],
+            search,
+            filters,
+            filter_row: vec![players_label, players, layout_label, layout, hide, hidden_said],
+            filters_shown: false,
+            players,
+            layout,
+            hosted,
+            hide,
+            hidden_said,
+            tag_names: Vec::new(),
+            maps,
+            map_list: Vec::new(),
+            all_games: Vec::new(),
+            maps_answered: 0,
+            map_about,
+            games,
+            game_list: Vec::new(),
+            join,
+            host,
+            room,
+            room_map,
+            not_in,
+            rows: slot_rows,
+            start,
+            leave,
+            room_drawn: Some(Room::default()),
+            joined_drawn: None,
+            path,
+            status: status_label,
+            play: play_button,
+            chat_rooms,
+            room_ids: Vec::new(),
+            chat_log,
+            chat,
+            chat_drawn: Default::default(),
+            drawn: 0,
+        };
+        ui.show_page(Page::Games);
+        ui.show();
+        ui.draw_hidden();
+        ui.lay_filters();
+        if !ui.settings.hide.is_empty() {
+            set_text(ui.filters, &common::filters_title(true));
+        }
+        ui.draw();
+        UI.with_borrow_mut(|u| *u = Some(ui));
+        SetTimer(Some(hwnd), 1, 250, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

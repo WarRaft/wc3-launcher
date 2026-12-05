@@ -1,5 +1,8 @@
-//! Each system's own interface: one window, the game's folder (a path, a
-//! button choosing it), what's there, and Play.
+//! Each system's own interface: one window in three columns (the menu,
+//! its page, the chat), what it shows worked out in `common` and drawn by
+//! the system's file.
+
+mod common;
 
 #[cfg(target_os = "macos")]
 mod macos;

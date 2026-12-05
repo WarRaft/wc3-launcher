@@ -858,16 +858,6 @@ impl Lobby {
         self.lobby_act("start", None);
     }
 
-    /// Says `text` in the lobby.
-    // Windows' and Linux's windows' (macOS's says it in the chat's room).
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
-    pub fn say_in_lobby(&self, text: &str) {
-        let text = text.trim();
-        if !text.is_empty() {
-            self.lobby_act("say", Some(serde_json::json!({ "text": text })));
-        }
-    }
-
     /// The chat rooms the window offers (joined; the others left), and
     /// the one shown: `global`, `map:<post id>`, `game:<game id>`.
     pub fn chat_rooms(&self, rooms: &[String], shown: &str) {
