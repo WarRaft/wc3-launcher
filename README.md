@@ -28,7 +28,9 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   (`WARRAFT_TOKEN`; game folder from settings or `WC3_GAME`) prints the
   lobby as it changes; `--start` (owner) starts once two are in with the
   map.
-- **Env:** `WARRAFT_URL` (default https://warraft.org), `WC3_RUN`.
+- **Env:** `WARRAFT_URL` (default https://warraft.org), `WC3_RUN`,
+  `WC3_LAUNCHER_NO_UPDATE=1` (no updates), `WC3_LAUNCHER_THEME=dark|light`
+  (Windows: instead of the system's).
 - **Related:** website-rs (site, `/api/ws`, `/api/play`, `/api/maps`),
   wc3-host (the bot in the site), wc3-run (the game).
 
@@ -54,6 +56,21 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   wc3-run in a process of its own (in-window there next).
 - **Words** in the system's language: Russian (also for Ukrainian and
   Belarusian), else English.
+- **The system's theme, as it changes.** macOS and GTK follow it
+  themselves; Windows' controls have none: `ui/windows.rs` reads
+  `AppsUseLightTheme`, sets Explorer's dark themes (`DarkMode_Explorer`,
+  `DarkMode_CFD`, uxtheme's `SetPreferredAppMode`/`AllowDarkModeForWindow`
+  by ordinal), the title bar by DWM, the backgrounds and text by
+  `WM_CTLCOLOR*`, the lists' headers by custom draw; again on
+  `WM_SETTINGCHANGE` "ImmersiveColorSet".
+- **Updates from the GitHub releases** (`update.rs`): the latest asked at
+  start and every 6 h; a newer one's file for this install downloaded
+  (size and SHA-256 the release's) and put in place: the .app and the
+  AppImage replaced at once (the next start is the new one); Windows' setup
+  kept in `<settings>/update`, run at the next start (`/S /R`: silent,
+  launcher started again; the installer waits for the old exe to end); a
+  .deb only says the version is out. Said under the sidebar's line. A
+  build that's none of these (a developer's) asks nothing.
 - **Settings are the launcher's own** (hidden tag sets aren't the site's
   profile). Uninstalling leaves them (other wc3 tools read them).
 
@@ -158,7 +175,8 @@ list views and combo boxes; GTK column views and drop-downs).
   with wc3-run.exe (`$WC3_RUN_EXE`, else ../wc3-run's build). Per user, no
   admin: `%LOCALAPPDATA%\Programs\Warcraft III Launcher`, Start menu
   shortcut (desktop if asked), uninstaller in Settings → Apps; English,
-  Russian, Ukrainian, Belarusian; `/S` silent.
+  Russian, Ukrainian, Belarusian; `/S` silent, `/R` the launcher started
+  after (an update).
 - **.deb** (`deb.sh`, `dpkg-deb`): `target/wc3-launcher_<version>_<arch>.deb`
   (amd64, arm64: the system's)
   — launcher and wc3-run in `/usr/lib/wc3-launcher`,
@@ -187,6 +205,7 @@ list views and combo boxes; GTK column views and drop-downs).
   hosted there (Последние Стражи, 3.9 MB, downloaded by both), started,
   loaded, in step.
 - The window on macOS, Windows 11 (VM: native look, DPI scaling, folder
-  dialog, Enter starts; installer pages, silent install/uninstall) and
+  dialog, Enter starts; installer pages, silent install/uninstall; the
+  dark theme, switched live with the system's) and
   Ubuntu 22.04 (GTK 4.6, Parallels: three columns; .deb installed by apt
   and removed). The .app opened by Finder, its icon.

@@ -45,6 +45,11 @@ pub fn layout_items() -> Vec<String> {
 }
 
 /// The Filters button: marked while a filter's on.
+/// The side's line: what was done last, what the update did under it.
+pub fn said(v: &crate::lobby::View) -> String {
+    [v.said.as_str(), v.update.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 pub fn filters_title(on: bool) -> String {
     format!("{}{}", t(Key::Filters), if on { " •" } else { "" })
 }

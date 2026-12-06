@@ -516,6 +516,8 @@ pub struct View {
     pub user: Option<String>,
     /// What was done last (an error too).
     pub said: String,
+    /// What the update did (update.rs), kept under it.
+    pub update: String,
     /// The game joined, and the one hosted (its id).
     pub joined: Option<String>,
     pub mine: Option<String>,
@@ -616,6 +618,11 @@ impl Lobby {
         let mut i = self.0.lock().expect("the lobby");
         f(&mut i);
         i.view.version += 1;
+    }
+
+    /// What the update did, said under the rest.
+    pub fn updated(&self, s: String) {
+        self.change(|i| i.view.update = s);
     }
 
     pub fn view(&self) -> View {

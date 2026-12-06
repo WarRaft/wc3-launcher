@@ -1,7 +1,8 @@
 ; The Windows installer (NSIS 3, made by installer.sh): for the user alone,
 ; no administrator: %LOCALAPPDATA%\Programs\Warcraft III Launcher, the
 ; launcher and wc3-run beside it, a Start menu shortcut (a desktop one if
-; asked), the uninstaller in Settings > Apps. The settings (%APPDATA%\wc3)
+; asked), the uninstaller in Settings > Apps. /S /R: silent, the launcher
+; started after (the launcher's own update). The settings (%APPDATA%\wc3)
 ; stay: other wc3 tools read them too.
 ;
 ; Given by installer.sh: VERSION, LAUNCHER, RUN (the two .exe), OUT.
@@ -29,6 +30,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "CC0"
 
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 !define MUI_ICON "..\icon\launcher.ico"
 !define MUI_UNICON "..\icon\launcher.ico"
 !define MUI_ABORTWARNING
@@ -57,12 +59,33 @@ LangString Desktop ${LANG_RUSSIAN} "Создать ярлык на рабоче�
 LangString Desktop ${LANG_UKRAINIAN} "Створити ярлик на робочому столі"
 LangString Desktop ${LANG_BELARUSIAN} "Стварыць ярлык на працоўным стале"
 
+; /R: the launcher started again after a silent install (an update).
+Function .onInstSuccess
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/R" $1
+    IfErrors +2
+    Exec '"$INSTDIR\wc3-launcher.exe"'
+FunctionEnd
+
 Function DesktopShortcut
     CreateShortcut "$DESKTOP\Warcraft III.lnk" "$INSTDIR\wc3-launcher.exe"
 FunctionEnd
 
 Section
     SetOutPath "$INSTDIR"
+    ; An update (the launcher's, update.rs: /S /R): the launcher that
+    ; started it ends meanwhile; its file free in 10 s at most.
+    StrCpy $2 0
+    wait:
+    ClearErrors
+    Delete "$INSTDIR\wc3-launcher.exe"
+    IfErrors 0 free
+    IntOp $2 $2 + 1
+    IntCmp $2 50 free
+    Sleep 200
+    Goto wait
+    free:
     File "/oname=wc3-launcher.exe" "${LAUNCHER}"
     File "/oname=wc3-run.exe" "${RUN}"
     WriteUninstaller "$INSTDIR\uninstall.exe"

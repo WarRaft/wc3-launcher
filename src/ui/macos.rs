@@ -793,7 +793,9 @@ impl Launcher {
         *iv.rows.borrow_mut() = rows;
         let _ = (iv.path.set(path), iv.status.set(status), iv.play.set(play));
         let _ = (iv.chat_column.set(column), iv.chat_rooms.set(rooms), iv.chat_log.set(log), iv.chat.set(chat), iv.say.set(say));
-        let _ = iv.lobby.set(Lobby::start(iv.settings.borrow().token.clone()));
+        let lobby = Lobby::start(iv.settings.borrow().token.clone());
+        crate::update::start(lobby.clone());
+        let _ = iv.lobby.set(lobby);
         iv.menu.get().unwrap().reloadData();
         self.show_page(0);
         self.show();
@@ -917,7 +919,7 @@ impl Launcher {
         self.draw_room(v.room.as_ref());
         self.draw_rooms(&v);
         self.draw_chat(&v);
-        set(iv.said.get().unwrap(), &v.said);
+        set(iv.said.get().unwrap(), &common::said(&v));
     }
 
     /// Join (Leave), Host, Start: whether they can.

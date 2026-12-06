@@ -93,6 +93,10 @@ pub enum Key {
     NotInGame,
     SignOut,
     NotSignedIn,
+    /// Updates: `{v}` the version, `{url}` its page.
+    UpdateInstalled,
+    UpdateNextStart,
+    UpdateOut,
 }
 
 /// The system's language (its first preferred), lowercase: `ru`, `en-us` ...
@@ -193,6 +197,9 @@ pub fn t(k: Key) -> &'static str {
         Key::NotInGame => ("Not in a game: join one, or host a map.", "Вы не в игре: войдите в игру или создайте свою из карты."),
         Key::SignOut => ("Sign out", "Выйти"),
         Key::NotSignedIn => ("Not signed in", "Вход не выполнен"),
+        Key::UpdateInstalled => ("Version {v} is installed: it starts next time.", "Установлена версия {v}: она запустится в следующий раз."),
+        Key::UpdateNextStart => ("Version {v} is downloaded: it's installed at the next start.", "Скачана версия {v}: она установится при следующем запуске."),
+        Key::UpdateOut => ("Version {v} is out: {url}", "Вышла версия {v}: {url}"),
     };
     if russian() { ru } else { en }
 }

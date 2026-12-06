@@ -236,7 +236,7 @@ impl Ui {
         self.draw_map(&v);
         self.draw_room(v.room.as_ref());
         self.draw_chat(&v);
-        self.said.set_text(&v.said);
+        self.said.set_text(&common::said(&v));
         self.drawing.set(was);
     }
 
@@ -597,6 +597,7 @@ fn build(app: &gtk::Application) {
 
     let settings = Settings::load();
     let lobby = Lobby::start(settings.token.clone());
+    crate::update::start(lobby.clone());
     let ui = Rc::new(Ui {
         window: window.clone(),
         settings: RefCell::new(settings),

@@ -13,6 +13,7 @@ mod lobby;
 mod signin;
 mod text;
 mod ui;
+mod update;
 
 use std::path::{Path, PathBuf};
 
@@ -32,7 +33,7 @@ pub struct Settings {
 
 /// The user's settings folder for wc3: `~/Library/Application Support/wc3`,
 /// `%APPDATA%\wc3`, `$XDG_CONFIG_HOME/wc3` (`~/.config/wc3`).
-fn settings_folder() -> Option<PathBuf> {
+pub fn settings_folder() -> Option<PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     if cfg!(target_os = "macos") {
         var("HOME").map(|h| h.join("Library/Application Support/wc3"))
@@ -265,6 +266,8 @@ fn main() {
         }
         return;
     }
+    // Windows: an update downloaded last time installed first.
+    update::at_start();
     #[cfg(target_os = "linux")]
     desktop::install();
     #[cfg(target_os = "macos")]

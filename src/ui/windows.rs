@@ -7,23 +7,28 @@
 //! window of its own holding its controls (shown, hidden as one), sending
 //! what they say on to the main window. Drawn again from the lobby on a
 //! timer; a control's notice while the window draws (the state borrowed)
-//! isn't acted on.
+//! isn't acted on. The system's theme, light or dark, followed as it
+//! changes (see `Theme`).
 
 use super::common::{self, PAGES, Page, ROWS, Who};
 use crate::lobby::{Hosted, Lobby, MapQuery, Room, SiteMap};
 use crate::text::{Key, t};
 use crate::{Settings, check, lobby_game, play, status};
 use std::cell::RefCell;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, CreateFontIndirectW, CreateSolidBrush, DeleteObject, GetSysColorBrush, HBRUSH, HDC, HFONT, InvalidateRect, SetBkMode, TRANSPARENT};
+use std::cell::Cell;
+use windows::core::BOOL;
+use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontIndirectW, CreateSolidBrush, DeleteObject, FillRect, GetSysColor, GetSysColorBrush, HBRUSH, HDC, HFONT, InvalidateRect, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
-use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+use windows::Win32::UI::Shell::{DefSubclassProc, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, w};
 
 /// The window's size, its columns' widths (96-DPI units).
 const W: i32 = 1200;
@@ -130,6 +135,180 @@ thread_local! {
     static SWATCHES: RefCell<Vec<(HWND, HBRUSH)>> = const { RefCell::new(Vec::new()) };
     /// The scale (the screen's DPI / 96) and the message font.
     static FONTS: RefCell<(f64, HFONT)> = RefCell::new((1.0, HFONT::default()));
+}
+
+// The system's theme. Win32's controls have no dark look of their own:
+// Windows' own programs (Explorer, the file dialogs) get it by the themes
+// `DarkMode_Explorer` and `DarkMode_CFD` (scroll bars, buttons, lists,
+// edits and combo boxes), uxtheme's `SetPreferredAppMode` (ordinal 135,
+// since 1903) letting them be dark, the title bar by DWM's
+// `DWMWA_USE_IMMERSIVE_DARK_MODE`; the backgrounds and the text the
+// window's own (`WM_CTLCOLOR*`, `WM_ERASEBKGND`). Light: the system's
+// colours, the controls' default themes. `WC3_LAUNCHER_THEME=dark` or
+// `light` instead of the system's (to try).
+
+/// Windows 11's dark colours: the window, a field (lists, edits), text.
+const DARK_BACK: COLORREF = COLORREF(0x20_20_20);
+const DARK_FIELD: COLORREF = COLORREF(0x2B_2B_2B);
+const DARK_TEXT: COLORREF = COLORREF(0xF0_F0_F0);
+
+#[derive(Clone, Copy)]
+struct Theme {
+    dark: bool,
+    back: HBRUSH,
+    field: HBRUSH,
+}
+
+thread_local! {
+    static THEME: Cell<Theme> = Cell::new(Theme { dark: false, back: HBRUSH::default(), field: HBRUSH::default() });
+}
+
+/// Apps in dark mode (Settings > Personalization > Colors: "app mode").
+fn system_dark() -> bool {
+    match std::env::var("WC3_LAUNCHER_THEME").as_deref() {
+        Ok("dark") => return true,
+        Ok("light") => return false,
+        _ => {}
+    }
+    let mut v = 1u32;
+    let mut size = 4u32;
+    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let got = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut _), Some(&mut size)) };
+    got == ERROR_SUCCESS && v == 0
+}
+
+/// The theme read again; whether it changed.
+fn read_theme() -> bool {
+    let dark = system_dark();
+    let was = THEME.get();
+    if was.dark == dark && !was.back.is_invalid() {
+        return false;
+    }
+    unsafe {
+        // uxtheme's SetPreferredAppMode: 2 ForceDark, 3 ForceLight.
+        if let Ok(ux) = LoadLibraryW(w!("uxtheme.dll"))
+            && let Some(f) = GetProcAddress(ux, PCSTR(135 as *const u8))
+        {
+            let f: extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            f(if dark { 2 } else { 3 });
+        }
+        if !was.back.is_invalid() && was.back != GetSysColorBrush(COLOR_WINDOW) {
+            let _ = DeleteObject(was.back.into());
+            let _ = DeleteObject(was.field.into());
+        }
+        let (back, field) = if dark { (CreateSolidBrush(DARK_BACK), CreateSolidBrush(DARK_FIELD)) } else { (GetSysColorBrush(COLOR_WINDOW), GetSysColorBrush(COLOR_WINDOW)) };
+        THEME.set(Theme { dark, back, field });
+    }
+    true
+}
+
+/// uxtheme's AllowDarkModeForWindow (ordinal 133): a control's theme its
+/// dark variant.
+fn allow_dark(h: HWND, dark: bool) {
+    unsafe {
+        if let Ok(ux) = LoadLibraryW(w!("uxtheme.dll"))
+            && let Some(f) = GetProcAddress(ux, PCSTR(133 as *const u8))
+        {
+            let f: extern "system" fn(HWND, BOOL) -> BOOL = std::mem::transmute(f);
+            let _ = f(h, BOOL::from(dark));
+        }
+    }
+}
+
+/// A window and its controls in the theme, drawn again.
+fn apply_theme(root: HWND) {
+    let dark = BOOL::from(THEME.get().dark);
+    unsafe {
+        let _ = DwmSetWindowAttribute(root, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const BOOL as *const _, size_of::<BOOL>() as u32);
+        let _ = EnumChildWindows(Some(root), Some(theme_control), LPARAM(0));
+        let _ = RedrawWindow(Some(root), None, None, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+    }
+}
+
+extern "system" fn theme_control(h: HWND, _: LPARAM) -> BOOL {
+    let dark = THEME.get().dark;
+    let mut name = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut name) } as usize;
+    let class = String::from_utf16_lossy(&name[..n]);
+    let style = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32;
+    let set = |theme: Option<PCWSTR>| unsafe {
+        let _ = match theme {
+            Some(t) => SetWindowTheme(h, t, PCWSTR::null()),
+            None => SetWindowTheme(h, PCWSTR::null(), PCWSTR::null()),
+        };
+    };
+    match class.as_str() {
+        // A check box's text takes the window's colour only unthemed ("",
+        // "": no theme at all).
+        "Button" if style & 0xF == BS_AUTOCHECKBOX as u32 => unsafe {
+            let _ = if dark { SetWindowTheme(h, w!(""), w!("")) } else { SetWindowTheme(h, PCWSTR::null(), PCWSTR::null()) };
+        },
+        "Button" | "ListBox" => set(dark.then_some(w!("DarkMode_Explorer"))),
+        // A multi-line edit's scroll bar is Explorer's.
+        "Edit" if style & ES_MULTILINE as u32 != 0 => set(dark.then_some(w!("DarkMode_Explorer"))),
+        "Edit" | "ComboBox" => set(dark.then_some(w!("DarkMode_CFD"))),
+        "SysListView32" => {
+            set(dark.then_some(w!("DarkMode_Explorer")));
+            let (back, text) = if dark { (DARK_FIELD.0, DARK_TEXT.0) } else { unsafe { (GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)) } };
+            unsafe {
+                SendMessageW(h, LVM_SETBKCOLOR, None, Some(LPARAM(back as isize)));
+                SendMessageW(h, LVM_SETTEXTBKCOLOR, None, Some(LPARAM(back as isize)));
+                SendMessageW(h, LVM_SETTEXTCOLOR, None, Some(LPARAM(text as isize)));
+                let header = HWND(SendMessageW(h, LVM_GETHEADER, None, None).0 as *mut _);
+                // The header's text light only with dark mode allowed it.
+                allow_dark(header, dark);
+                // Its text drawn light by the list (`header_text`).
+                let _ = SetWindowSubclass(h, Some(header_text), 1, 0);
+                let _ = if dark { SetWindowTheme(header, w!("ItemsView"), PCWSTR::null()) } else { SetWindowTheme(header, PCWSTR::null(), PCWSTR::null()) };
+            }
+        }
+        _ => {}
+    }
+    BOOL(1)
+}
+
+/// A list view's header's text: the theme's (the header's own theme draws
+/// it dark on dark), by its custom draw, which comes to the list.
+extern "system" fn header_text(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == WM_NOTIFY && THEME.get().dark {
+        let n = unsafe { &*(lparam.0 as *const NMHDR) };
+        if n.code == NM_CUSTOMDRAW && unsafe { SendMessageW(h, LVM_GETHEADER, None, None) }.0 as *mut core::ffi::c_void == n.hwndFrom.0 {
+            let cd = unsafe { &*(lparam.0 as *const NMCUSTOMDRAW) };
+            if cd.dwDrawStage == CDDS_PREPAINT {
+                return LRESULT(CDRF_NOTIFYITEMDRAW as isize);
+            }
+            if cd.dwDrawStage == CDDS_ITEMPREPAINT {
+                unsafe { SetTextColor(cd.hdc, DARK_TEXT) };
+                return LRESULT(CDRF_DODEFAULT as isize);
+            }
+        }
+    }
+    unsafe { DefSubclassProc(h, msg, wparam, lparam) }
+}
+
+/// The window's background (its class has none: the theme's).
+fn erase(hwnd: HWND, wparam: WPARAM) -> LRESULT {
+    unsafe {
+        let mut r = RECT::default();
+        let _ = GetClientRect(hwnd, &mut r);
+        FillRect(HDC(wparam.0 as *mut _), &r, THEME.get().back);
+    }
+    LRESULT(1)
+}
+
+/// An edit's or a list's colours (`WM_CTLCOLOREDIT`, `WM_CTLCOLORLISTBOX`):
+/// the theme's when dark, else the system's.
+fn field_color(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let th = THEME.get();
+    if !th.dark {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    unsafe {
+        let dc = HDC(wparam.0 as *mut _);
+        SetTextColor(dc, DARK_TEXT);
+        SetBkColor(dc, DARK_FIELD);
+    }
+    LRESULT(th.field.0 as isize)
 }
 
 fn set_text(h: HWND, s: &str) {
@@ -313,7 +492,7 @@ impl Ui {
         self.draw_map(&v);
         self.draw_room(v.room.as_ref());
         self.draw_chat(&v);
-        set_text(self.said, &v.said);
+        set_text(self.said, &common::said(&v));
     }
 
     /// The chosen map: its words, its games, the buttons, the chat's rooms.
@@ -528,7 +707,11 @@ fn label_color(wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         SetBkMode(dc, TRANSPARENT);
         let h = HWND(lparam.0 as *mut _);
         let swatch = SWATCHES.with_borrow(|sw| sw.iter().find(|(s, _)| *s == h).map(|(_, b)| *b));
-        LRESULT(swatch.unwrap_or_else(|| GetSysColorBrush(COLOR_WINDOW)).0 as isize)
+        let th = THEME.get();
+        if th.dark {
+            SetTextColor(dc, DARK_TEXT);
+        }
+        LRESULT(swatch.unwrap_or(th.back).0 as isize)
     }
 }
 
@@ -579,6 +762,17 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             LRESULT(0)
         }
         WM_CTLCOLORSTATIC => label_color(wparam, lparam),
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => field_color(hwnd, msg, wparam, lparam),
+        WM_CTLCOLORBTN if THEME.get().dark => LRESULT(THEME.get().back.0 as isize),
+        WM_ERASEBKGND => erase(hwnd, wparam),
+        // Settings > Colors changed: the theme read again.
+        WM_SETTINGCHANGE => {
+            let what = if lparam.0 == 0 { String::new() } else { unsafe { PCWSTR(lparam.0 as *const u16).to_string() }.unwrap_or_default() };
+            if what == "ImmersiveColorSet" && read_theme() {
+                apply_theme(hwnd);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
@@ -590,7 +784,8 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
 /// A page: its controls' notices sent on to the main window.
 extern "system" fn page_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        WM_COMMAND | WM_NOTIFY | WM_CTLCOLORSTATIC => unsafe { SendMessageW(GetParent(hwnd).unwrap_or_default(), msg, Some(wparam), Some(lparam)) },
+        WM_COMMAND | WM_NOTIFY | WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => unsafe { SendMessageW(GetParent(hwnd).unwrap_or_default(), msg, Some(wparam), Some(lparam)) },
+        WM_ERASEBKGND => erase(hwnd, wparam),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
@@ -701,6 +896,9 @@ extern "system" fn set_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             LRESULT(0)
         }
         WM_CTLCOLORSTATIC => label_color(wparam, lparam),
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => field_color(hwnd, msg, wparam, lparam),
+        WM_CTLCOLORBTN if THEME.get().dark => LRESULT(THEME.get().back.0 as isize),
+        WM_ERASEBKGND => erase(hwnd, wparam),
         WM_CLOSE => {
             ASKING.with_borrow_mut(|a| {
                 if let Some(a) = a.as_mut() {
@@ -736,6 +934,7 @@ fn ask_set(owner: HWND, names: &[String]) -> Option<Vec<String>> {
         let note = child(dialog, st, "", 0, 0, (16, 194, w - 32, 22), scale, font);
         child(dialog, w!("BUTTON"), t(Key::Cancel), BS_PUSHBUTTON as u32 | WS_TABSTOP.0, 2, (w - 220, h - 40, 100, 28), scale, font);
         child(dialog, w!("BUTTON"), t(Key::Ok), BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0, 1, (w - 112, h - 40, 96, 28), scale, font);
+        apply_theme(dialog);
         ASKING.with_borrow_mut(|a| *a = Some(Asking { edit, list, note, names: names.to_vec(), offered: Vec::new(), answer: None }));
         let _ = EnableWindow(owner, false);
         let _ = ShowWindow(dialog, SW_SHOW);
@@ -786,7 +985,9 @@ pub fn run() {
             LoadImageW(Some(instance.into()), PCWSTR(1 as _), IMAGE_ICON, GetSystemMetrics(w), GetSystemMetrics(h), LR_DEFAULTCOLOR).map(|i| HICON(i.0)).unwrap_or_default()
         };
         let cursor = LoadCursorW(None, IDC_ARROW).unwrap();
-        let background = GetSysColorBrush(COLOR_WINDOW);
+        read_theme();
+        // None: the theme's, in WM_ERASEBKGND.
+        let background = HBRUSH::default();
         let class_of = |name: PCWSTR, proc: WNDPROC, with_icon: bool| WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: proc,
@@ -927,6 +1128,7 @@ pub fn run() {
 
         let settings = Settings::load();
         let lobby = Lobby::start(settings.token.clone());
+        crate::update::start(lobby.clone());
         let mut ui = Ui {
             scale,
             settings,
@@ -982,6 +1184,7 @@ pub fn run() {
         }
         ui.draw();
         UI.with_borrow_mut(|u| *u = Some(ui));
+        apply_theme(hwnd);
         SetTimer(Some(hwnd), 1, 250, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let mut msg = MSG::default();
