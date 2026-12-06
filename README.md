@@ -18,10 +18,11 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   manifest (common controls, per-monitor DPI) by `embed-resource`. **Never
   run plain `cargo fmt` here.**
 - **Package:** `./bundle.sh` (macOS .app), `./installer.sh` (Windows NSIS),
-  `./deb.sh` (Linux .deb). **Release:** `./publish.sh [version]` — bumps,
+  `./deb.sh` (Linux .deb), `./appimage.sh` (Linux AppImage). **Release:** `./publish.sh [version]` — bumps,
   commits, tags `v<version>`, pushes; `.github/workflows/release.yml`
-  builds wc3-run and the three installers (the .app on an Intel Mac, MinGW
-  for Windows, Ubuntu 22.04 for the .deb), notes = GitHub's commit list;
+  builds wc3-run and the installers (the .app on an Intel Mac, MinGW
+  for Windows, the .deb and the AppImage on Ubuntu 22.04, x86-64 and
+  ARM64: `ubuntu-22.04-arm`), notes = GitHub's commit list;
   the script waits and says where the release is or what failed.
 - **Try without the window:** `wc3-launcher join <game> [--start]`
   (`WARRAFT_TOKEN`; game folder from settings or `WC3_GAME`) prints the
@@ -146,7 +147,8 @@ list views and combo boxes; GTK column views and drop-downs).
   `org.warraft.Launcher.desktop`, the icon (`icons/hicolor/scalable/apps`),
   `org.warraft.Game.desktop` (hidden: names wc3-run's window, app id
   `org.warraft.Game`). Run from the .deb, it writes none and removes those
-  an earlier run wrote.
+  an earlier run wrote. Run as an AppImage, `Exec` is the AppImage's file
+  (`$APPIMAGE`), not the mount it runs from.
 - **.app** (`bundle.sh`): `target/release/Warcraft III.app` — launcher and
   wc3-run (`$WC3_RUN`, else `../wc3-run/target/release/wc3-run`), icon
   (`rsvg-convert`, `iconutil`), `Info.plist` (`org.warraft.Launcher`,
@@ -157,11 +159,19 @@ list views and combo boxes; GTK column views and drop-downs).
   admin: `%LOCALAPPDATA%\Programs\Warcraft III Launcher`, Start menu
   shortcut (desktop if asked), uninstaller in Settings → Apps; English,
   Russian, Ukrainian, Belarusian; `/S` silent.
-- **.deb** (`deb.sh`, `dpkg-deb`): `target/wc3-launcher_<version>_amd64.deb`
+- **.deb** (`deb.sh`, `dpkg-deb`): `target/wc3-launcher_<version>_<arch>.deb`
+  (amd64, arm64: the system's)
   — launcher and wc3-run in `/usr/lib/wc3-launcher`,
   `/usr/games/wc3-launcher`, entries and icon in `/usr/share`. Depends on
   GTK 4.6, glibc 2.35, and what wc3-run loads: ALSA, Vulkan, Wayland or
   X11, xkbcommon.
+- **AppImage** (`appimage.sh`): `target/wc3-launcher-<version>-<arch>.AppImage`
+  (x86_64, aarch64: the system's), any distribution with glibc ≥ 2.35, no
+  install. linuxdeploy (fetched into `target/linuxdeploy`, or
+  `$LINUXDEPLOY_DIR`) with its GTK plugin carries GTK 4 and what the two
+  link; Vulkan, Wayland or X11 and xkbcommon stay the system's (wc3-run
+  loads them itself: a driver must match its system). Tools run without
+  FUSE (`APPIMAGE_EXTRACT_AND_RUN`).
 
 ## Tested
 

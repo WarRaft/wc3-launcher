@@ -1037,6 +1037,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "doo-rs"
+version = "0.1.0"
+dependencies = [
+ "bni-rs",
+ "parser-rs",
+]
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1860,6 +1868,18 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "jass-rs"
+version = "0.1.0"
+dependencies = [
+ "parser-rs",
+ "zinc-rs",
+]
+
+[[package]]
+name = "jass-vm"
+version = "0.1.0"
 
 [[package]]
 name = "jiff"
@@ -3532,6 +3552,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "slk-rs"
+version = "0.1.0"
+dependencies = [
+ "parser-rs",
+]
+
+[[package]]
 name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3615,7 +3642,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "storm-rs"
 version = "0.1.0"
-source = "git+https://github.com/WarRaft/storm-rs#31e8ca5ebfeaa901b0f61d93411387ce0414d5c7"
+source = "git+https://github.com/WarRaft/storm-rs#bf710586f2f3e91192aa178c696e1ece79a3e758"
 dependencies = [
  "byteorder",
  "bzip2",
@@ -4261,11 +4288,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "w3abdhqtu-rs"
+version = "0.1.0"
+dependencies = [
+ "bni-rs",
+ "parser-rs",
+ "slk-rs",
+]
+
+[[package]]
+name = "w3c-rs"
+version = "0.1.0"
+dependencies = [
+ "bni-rs",
+ "parser-rs",
+]
+
+[[package]]
 name = "w3g-rs"
 version = "0.1.0"
 dependencies = [
  "bni-rs",
  "flate2",
+ "parser-rs",
+]
+
+[[package]]
+name = "w3i-rs"
+version = "0.1.0"
+dependencies = [
+ "bni-rs",
+ "parser-rs",
+]
+
+[[package]]
+name = "w3r-rs"
+version = "0.1.0"
+dependencies = [
+ "bni-rs",
+ "parser-rs",
+]
+
+[[package]]
+name = "w3s-rs"
+version = "0.1.0"
+dependencies = [
+ "bni-rs",
  "parser-rs",
 ]
 
@@ -4480,6 +4548,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "wc3-build"
+version = "0.1.0"
+dependencies = [
+ "doo-rs",
+ "jass-rs",
+ "jass-vm",
+ "parser-rs",
+ "slk-rs",
+ "w3abdhqtu-rs",
+ "w3c-rs",
+ "w3i-rs",
+ "w3r-rs",
+ "w3s-rs",
+ "wtg-rs",
+ "zinc-rs",
+]
+
+[[package]]
 name = "wc3-launcher"
 version = "0.0.4"
 dependencies = [
@@ -4522,6 +4608,7 @@ dependencies = [
  "crc32fast",
  "env_logger",
  "iced-x86",
+ "jass-vm",
  "libc",
  "log",
  "memmap2",
@@ -4536,6 +4623,7 @@ dependencies = [
  "symphonia",
  "toml 0.8.23",
  "w3g-rs",
+ "wc3-build",
  "wgpu",
  "windows-sys 0.61.2",
  "winit",
@@ -5126,6 +5214,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
+name = "wtg-rs"
+version = "0.1.0"
+dependencies = [
+ "bni-rs",
+ "parser-rs",
+]
+
+[[package]]
 name = "x11-dl"
 version = "2.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5295,6 +5391,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "zinc-rs"
+version = "0.1.0"
+dependencies = [
+ "parser-rs",
 ]
 
 [[package]]

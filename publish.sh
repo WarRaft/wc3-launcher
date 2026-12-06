@@ -1,7 +1,7 @@
 #!/bin/sh
 # A release: the version raised (the last number, or the one given:
 # ./publish.sh 0.1.0), committed, tagged v<version> and pushed; GitHub
-# builds the three installers (.github/workflows/release.yml) and makes the
+# builds the installers (.github/workflows/release.yml) and makes the
 # release. Waits for it and says where it is, or what failed.
 set -eu
 cd "$(dirname "$0")"

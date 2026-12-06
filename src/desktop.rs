@@ -1,5 +1,6 @@
 //! Linux: the desktop entries, written by the launcher itself at start
-//! when no package put them (deb.sh's): the launcher in the desktop's applications, and the
+//! when no package put them (deb.sh's; an AppImage, appimage.sh, has
+//! none installed): the launcher in the desktop's applications, and the
 //! game's window (wc3-run's `org.warraft.Game`) named, with the site's
 //! raft for their icon. In `$XDG_DATA_HOME` (`~/.local/share`):
 //! `applications/` and `icons/hicolor/scalable/apps/`; written when what's
@@ -59,7 +60,10 @@ fn write(file: &Path, bytes: &[u8]) {
 /// (under `/usr`): the package's own are there, and the user's would hide
 /// them, so ours from an earlier run without it go.
 pub fn install() {
-    let (Some(data), Ok(exe)) = (data_home(), std::env::current_exe()) else { return };
+    // An AppImage runs from a mount made anew each run: the entry names
+    // the AppImage's own file (`$APPIMAGE`).
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file());
+    let (Some(data), Some(exe)) = (data_home(), appimage.or_else(|| std::env::current_exe().ok())) else { return };
     if exe.starts_with("/usr") {
         for file in [format!("applications/{LAUNCHER}.desktop"), format!("applications/{GAME}.desktop"), format!("icons/hicolor/scalable/apps/{LAUNCHER}.svg")] {
             let _ = std::fs::remove_file(data.join(file));

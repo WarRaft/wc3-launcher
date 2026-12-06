@@ -1,6 +1,7 @@
 name: release
 # A tag v<version> (publish.sh pushes it): wc3-run and the launcher built,
-# the three installers made by the repo's own scripts, a GitHub release
+# the installers made by the repo's own scripts (macOS .zip, Windows
+# setup, Linux .deb and AppImage for x86-64 and ARM64), a GitHub release
 # with them (its notes: the commits since the last, GitHub's).
 # By hand (workflow_dispatch): the installers built, no release.
 on:
@@ -26,11 +27,21 @@ jobs:
             file: target/wc3-launcher-*-setup.exe
             run: cargo build --release --target x86_64-pc-windows-gnu
             windows: true
-          # The oldest Ubuntu the .deb is for (glibc 2.35, GTK 4.6): what
-          # is built there runs on the newer ones.
+          # Linux, x86-64 and ARM64: the .deb and the AppImage, made on
+          # the oldest Ubuntu they're for (glibc 2.35, GTK 4.6): what is
+          # built there runs on the newer ones (the AppImage on any
+          # distribution as new).
           - runner: ubuntu-22.04
-            make: ./deb.sh
-            file: target/wc3-launcher_*_amd64.deb
+            make: ./deb.sh && ./appimage.sh
+            file: |
+              target/wc3-launcher_*_amd64.deb
+              target/wc3-launcher-*-x86_64.AppImage
+            run: cargo build --release
+          - runner: ubuntu-22.04-arm
+            make: ./deb.sh && ./appimage.sh
+            file: |
+              target/wc3-launcher_*_arm64.deb
+              target/wc3-launcher-*-aarch64.AppImage
             run: cargo build --release
     runs-on: ${{ matrix.runner }}
     defaults:
@@ -56,7 +67,8 @@ jobs:
         with: { repository: WarRaft/zinc-rs, path: zinc-rs }
       - run: brew install librsvg
         if: runner.os == 'macOS'
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libasound2-dev
+      # librsvg2-common: GDK's SVG loader, which the AppImage carries.
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libasound2-dev librsvg2-common pkg-config
         if: runner.os == 'Linux' && !matrix.windows
       - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 nsis && rustup target add x86_64-pc-windows-gnu
         if: matrix.windows

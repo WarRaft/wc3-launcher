@@ -1,5 +1,6 @@
 #!/bin/sh
-# Linux: target/wc3-launcher_<version>_amd64.deb — the launcher and wc3-run
+# Linux: target/wc3-launcher_<version>_<arch>.deb (amd64, arm64: the
+# system's own) — the launcher and wc3-run
 # beside it in /usr/lib/wc3-launcher, /usr/games/wc3-launcher (Debian's
 # place for games), the desktop entries and the icon. Made on Debian or
 # Ubuntu (dpkg-deb).
@@ -13,6 +14,7 @@ run=${WC3_RUN:-../wc3-run/target/release/wc3-run}
 command -v dpkg-deb >/dev/null || { echo "deb.sh: no dpkg-deb (Debian or Ubuntu)" >&2; exit 1; }
 
 cargo build --release
+arch=$(dpkg --print-architecture)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 root=$(mktemp -d)/wc3-launcher
 lib=$root/usr/lib/wc3-launcher
@@ -50,7 +52,7 @@ END
 cat > "$root/DEBIAN/control" <<END
 Package: wc3-launcher
 Version: $version
-Architecture: amd64
+Architecture: $arch
 Maintainer: WarRaft <https://warraft.org>
 Homepage: https://github.com/WarRaft/wc3-launcher
 Section: games
@@ -63,7 +65,7 @@ Description: Warcraft III 1.26a's launcher, the game run by wc3-run
  wc3-run: Game.dll 1.26a on an x86 emulator, Direct3D 8 drawn by Vulkan.
 END
 
-out="$PWD/target/wc3-launcher_${version}_amd64.deb"
+out="$PWD/target/wc3-launcher_${version}_${arch}.deb"
 dpkg-deb --root-owner-group --build "$root" "$out" >/dev/null
 rm -r "$(dirname "$root")"
 echo "$out"
