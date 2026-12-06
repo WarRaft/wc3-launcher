@@ -33,15 +33,13 @@ jobs:
           # distribution as new).
           - runner: ubuntu-22.04
             make: ./deb.sh && ./appimage.sh
-            file: |
-              target/wc3-launcher_*_amd64.deb
-              target/wc3-launcher-*-x86_64.AppImage
+            file: target/wc3-launcher_*_amd64.deb
+            file2: target/wc3-launcher-*-x86_64.AppImage
             run: cargo build --release
           - runner: ubuntu-22.04-arm
             make: ./deb.sh && ./appimage.sh
-            file: |
-              target/wc3-launcher_*_arm64.deb
-              target/wc3-launcher-*-aarch64.AppImage
+            file: target/wc3-launcher_*_arm64.deb
+            file2: target/wc3-launcher-*-aarch64.AppImage
             run: cargo build --release
     runs-on: ${{ matrix.runner }}
     defaults:
@@ -70,7 +68,11 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.runner }}-${{ matrix.windows }}
-          path: wc3-launcher/${{ matrix.file }}
+          # Each path whole (a second file: a second line, its own prefix);
+          # an empty second line matches nothing.
+          path: |
+            wc3-launcher/${{ matrix.file }}
+            ${{ matrix.file2 && format('wc3-launcher/{0}', matrix.file2) || '' }}
           if-no-files-found: error
 
   release:
@@ -80,5 +82,6 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with: { path: files, merge-multiple: true }
-      - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+      # An artifact of two files keeps their folders: every file, at any depth.
+      - run: find files -type f -print0 | xargs -0 gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }
