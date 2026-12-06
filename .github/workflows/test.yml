@@ -11,24 +11,12 @@ jobs:
       run:
         working-directory: wc3-launcher
     steps:
-      # The crates it uses by path, side by side as in the developer's
-      # folder.
       - uses: actions/checkout@v7
         with: { path: wc3-launcher }
-      - uses: actions/checkout@v7
-        with: { repository: WarRaft/wc3-run, path: wc3-run }
-      - uses: actions/checkout@v7
-        with: { repository: WarRaft/parser-rs, path: parser-rs }
-      - uses: actions/checkout@v7
-        with: { repository: WarRaft/bni-rs, path: bni-rs }
-      - uses: actions/checkout@v7
-        with: { repository: WarRaft/blp-rs, path: blp-rs }
-      - uses: actions/checkout@v7
-        with: { repository: WarRaft/w3g-rs, path: w3g-rs }
-      - uses: actions/checkout@v7
-        with: { repository: WarRaft/jass-rs, path: jass-rs }
-      - uses: actions/checkout@v7
-        with: { repository: WarRaft/zinc-rs, path: zinc-rs }
+      # The crates by path (wc3-run's and theirs), side by side as in the
+      # developer's folder: wc3-run's own CI's list.
+      - run: for r in wc3-run parser-rs bni-rs blp-rs w3g-rs jass-rs jass-vm zinc-rs wc3-build as-rs doo-rs lua-rs slk-rs w3abdhqtu-rs w3c-rs w3i-rs w3r-rs w3s-rs wtg-rs; do git clone -q --depth 1 "https://github.com/WarRaft/$r" "../$r"; done
+        shell: bash
       - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libasound2-dev
         if: runner.os == 'Linux'
       - uses: Swatinem/rust-cache@v2
