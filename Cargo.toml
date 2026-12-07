@@ -29,6 +29,8 @@ objc2-app-kit = "0.3"
 # The game in the window (game.rs): wc3-run in the launcher's process.
 wc3-run = { path = "../wc3-run" }
 env_logger = "0.11"
+# The game's output into its report (report.rs).
+libc = "0.2"
 log = "0.4"
 
 [target.'cfg(windows)'.dependencies]

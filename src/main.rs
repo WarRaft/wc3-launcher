@@ -10,6 +10,7 @@ mod desktop;
 #[cfg(target_os = "macos")]
 mod game;
 mod lobby;
+mod report;
 mod signin;
 mod text;
 mod ui;
@@ -138,7 +139,9 @@ pub fn play(exe: &Path) -> Result<(), String> {
         return Ok(());
     }
     let run = wc3_run().ok_or_else(|| text::t(text::Key::NoWc3Run).to_string())?;
-    std::process::Command::new(run).arg(exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn().map(|_| ()).map_err(|e| e.to_string())
+    let mut c = std::process::Command::new(run);
+    c.arg(exe).current_dir(exe.parent().unwrap_or(Path::new(".")));
+    report::spawn(c, exe, &[]).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// The game started for the lobby, joining its game with no menu as
@@ -150,13 +153,16 @@ pub fn play_once(exe: &Path, name: &str, udp: u16) -> Result<(), String> {
         game::ask(exe.to_path_buf(), vec![("WC3RUN_JOIN", name.to_string()), ("WC3RUN_UDP_PORT", udp.to_string())]);
         return Ok(());
     }
-    static GAME: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+    static GAME: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = std::sync::Mutex::new(None);
     let mut g = GAME.lock().unwrap();
-    if g.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
+    if g.as_ref().is_some_and(|r| r.load(std::sync::atomic::Ordering::Relaxed)) {
         return Ok(());
     }
     let run = wc3_run().ok_or_else(|| text::t(text::Key::NoWc3Run).to_string())?;
-    *g = Some(std::process::Command::new(run).arg(exe).env("WC3RUN_JOIN", name).env("WC3RUN_UDP_PORT", udp.to_string()).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn().map_err(|e| e.to_string())?);
+    let env = [("WC3RUN_JOIN", name.to_string()), ("WC3RUN_UDP_PORT", udp.to_string())];
+    let mut c = std::process::Command::new(run);
+    c.arg(exe).envs(env.iter().map(|(k, v)| (*k, v))).current_dir(exe.parent().unwrap_or(Path::new(".")));
+    *g = Some(report::spawn(c, exe, &env).map_err(|e| e.to_string())?);
     Ok(())
 }
 

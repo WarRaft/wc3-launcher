@@ -86,6 +86,17 @@ pub enum Key {
     NothingHosted,
     MenuLobby,
     MenuGame,
+    MenuReports,
+    /// `{why}`, `{path}`.
+    GameStopped,
+    ReportEnded,
+    /// `{why}`.
+    ReportStopped,
+    ReportRunning,
+    NoReports,
+    OpenFolder,
+    Copy,
+    Copied,
     /// The chat rooms: the site's; `{name}`: a map's, a game's.
     ChatGlobal,
     ChatMap,
@@ -191,6 +202,23 @@ pub fn t(k: Key) -> &'static str {
         Key::NothingHosted => ("Nothing is hosted now: choose a map and Host.", "Сейчас ничего не хостится: выберите карту и нажмите «Создать»."),
         Key::MenuLobby => ("Lobby", "Лобби"),
         Key::MenuGame => ("Warcraft III", "Warcraft III"),
+        Key::MenuReports => ("Reports", "Отчёты"),
+        Key::GameStopped => ("The game stopped ({why}). Its report is in Reports: {path}", "Игра остановилась ({why}). Отчёт в «Отчётах»: {path}"),
+        Key::ReportEnded => ("ended", "завершилась"),
+        Key::ReportStopped => ("stopped: {why}", "упала: {why}"),
+        Key::ReportRunning => ("running, or the launcher stopped", "идёт или лаунчер закрыт"),
+        Key::NoReports => ("No reports yet: each game's run writes one.", "Отчётов пока нет: каждый запуск игры пишет свой."),
+        Key::OpenFolder => {
+            if cfg!(target_os = "macos") {
+                ("Show in Finder", "Показать в Finder")
+            } else if cfg!(windows) {
+                ("Show in Explorer", "Показать в Проводнике")
+            } else {
+                ("Show in Files", "Показать в файлах")
+            }
+        }
+        Key::Copy => ("Copy", "Копировать"),
+        Key::Copied => ("The report is copied.", "Отчёт скопирован."),
         Key::ChatGlobal => ("Everyone", "Общий"),
         Key::ChatMap => ("Map: {name}", "Карта: {name}"),
         Key::ChatGame => ("Game: {name}", "Игра: {name}"),

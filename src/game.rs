@@ -76,9 +76,11 @@ pub fn run(a: Asked, view: *mut std::ffi::c_void) -> ! {
     if let Some(dir) = a.exe.parent() {
         let _ = std::env::set_current_dir(dir);
     }
+    crate::report::in_process(&a.exe, &a.env);
     wc3_run::win::host::embed(view);
     wc3_run::win::on_exit(|code| {
         log::info!("the game left ({code}): the launcher again");
+        crate::report::in_process_ended(code);
         restart()
     });
     match CPU.with_borrow_mut(|c| c.take()) {

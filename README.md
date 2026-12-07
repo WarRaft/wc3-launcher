@@ -12,6 +12,7 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   hidden tag sets; each system's file only draws it); `src/game.rs` (the
   game in the window on macOS; `game::prepare`, `game::join::hiding`);
   `src/lobby.rs`; `src/signin.rs`; `src/desktop.rs` (Linux entries);
+  `src/report.rs` (each run's report);
   `src/text.rs` (words); `build.rs` (linked as wc3-run's).
 - **Build:** `cargo build --release`, beside bni-rs and parser-rs (path
   deps). Linux: GTK ≥ 4.6 (Ubuntu 22.04) and `libgtk-4-dev`. Windows: the
@@ -94,6 +95,23 @@ Three columns as the system's Settings:
   - **Warcraft III** — the folder (Choose…: the system's folder dialog;
     says at once 1.26a by Game.dll's version 1.26.0.6401, another version
     — wc3-run runs 1.26a only — or not the game), Play (Enter).
+  - **Reports** — a report of each run of the game (`report.rs`), to
+    send when it stops: `<settings folder>/logs/game-<UTC time>.txt`, the
+    newest 20. At its top the launcher, the system (Linux: os-release,
+    the kernel, the session: Wayland or X), the game's folder and
+    Game.dll's version, wc3-run, its settings; then all wc3-run says
+    (its log, a fault's report: `wc3_run::crash`); then how it ended
+    (`wc3-launcher: the game ended: signal 11 SIGSEGV`). wc3-run's own
+    process: its output read through pipes (and on the launcher's
+    stderr), its end waited for; a stop not by the game's leave says so
+    in the status with the report's path and shows this page. The game
+    in the launcher's process (macOS): the process's stdout and stderr
+    into the report alone (a crash ends the launcher too), the next
+    launcher finds it unfinished and shows it. The list (each: when, how
+    it ended), the chosen one's text, Show in Finder / Explorer / Files
+    (the file chosen there, to drag into a chat: `open -R`, `explorer
+    /select,`, `org.freedesktop.FileManager1.ShowItems`, else its
+    folder), Copy.
 - **Middle:** the menu's page.
 - **Right: chat** — rooms: everyone's; the map's (the joined game's map,
   else the one chosen in Games); the joined game's players'. New lines of

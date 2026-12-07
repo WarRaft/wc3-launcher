@@ -45,6 +45,7 @@ fn icon(page: Page) -> (&'static str, (f64, f64, f64)) {
         Page::Games => ("gamecontroller.fill", (0.30, 0.55, 1.0)),
         Page::Lobby => ("person.3.fill", (1.0, 0.62, 0.15)),
         Page::Game => ("gearshape.fill", (0.60, 0.60, 0.64)),
+        Page::Reports => ("doc.text.fill", (0.35, 0.75, 0.45)),
     }
 }
 
@@ -114,6 +115,10 @@ struct Ivars {
     /// The game asked for, started by a timer of its own (the lobby's
     /// keeps going while the game runs).
     asked: RefCell<Option<crate::game::Asked>>,
+    // Reports: their list, the chosen one's text.
+    report_table: OnceCell<Retained<NSTableView>>,
+    report_text: OnceCell<Retained<NSTextView>>,
+    reports: RefCell<Vec<crate::report::Report>>,
 }
 
 /// A slot's row: its colour, and pop-ups.
@@ -165,6 +170,8 @@ define_class!(
             let is = |c: &OnceCell<Retained<NSTableView>>| c.get().is_some_and(|g| std::ptr::eq(&**g, table));
             if is(&iv.menu) {
                 PAGES.len() as NSInteger
+            } else if is(&iv.report_table) {
+                iv.reports.borrow().len() as NSInteger
             } else if is(&iv.games) {
                 iv.game_list.borrow().len() as NSInteger
             } else {
@@ -253,6 +260,14 @@ define_class!(
 
         #[unsafe(method(tick:))]
         fn tick(&self, _: Option<&AnyObject>) {
+            // A game that stopped (by wc3-run, or one that crashed the
+            // launcher last time): said, its report shown.
+            if let Some(said) = crate::report::stopped() {
+                let iv = self.ivars();
+                iv.status.get().unwrap().setStringValue(&NSString::from_str(&said));
+                iv.said.get().unwrap().setStringValue(&NSString::from_str(&said));
+                self.show_page(Page::Reports.index());
+            }
             if !crate::game::running() {
                 if let Some(a) = crate::game::asked() {
                     *self.ivars().asked.borrow_mut() = Some(a);
@@ -305,6 +320,30 @@ define_class!(
             if let Ok(i) = usize::try_from(self.ivars().menu.get().unwrap().selectedRow()) {
                 self.show_page(i);
             }
+        }
+
+        /// A report chosen: its text shown.
+        #[unsafe(method(pickReport:))]
+        fn pick_report(&self, _: Option<&AnyObject>) {
+            self.draw_report();
+        }
+
+        #[unsafe(method(openReports:))]
+        fn open_reports(&self, _: Option<&AnyObject>) {
+            if let Err(e) = crate::report::show(self.chosen_report().as_deref()) {
+                self.ivars().said.get().unwrap().setStringValue(&NSString::from_str(&e));
+            }
+        }
+
+        #[unsafe(method(copyReport:))]
+        fn copy_report(&self, _: Option<&AnyObject>) {
+            let iv = self.ivars();
+            let text = iv.report_text.get().unwrap().string();
+            let board = objc2_app_kit::NSPasteboard::generalPasteboard();
+            board.clearContents();
+            // SAFETY: NSPasteboardTypeString is a constant of AppKit's.
+            board.setString_forType(&text, unsafe { objc2_app_kit::NSPasteboardTypeString });
+            iv.said.get().unwrap().setStringValue(&NSString::from_str(t(Key::Copied)));
         }
 
         #[unsafe(method(join:))]
@@ -743,6 +782,22 @@ impl Launcher {
         let status = wrapping(&game_page, rect(24.0, H - 240.0, MID - 48.0, 50.0));
         let play = button(&game_page, Key::Play, sel!(play:), rect(18.0, H - 284.0, 130.0, 32.0));
 
+        // Reports: each run of the game's (report.rs), its text, the folder.
+        let reports_page = page();
+        title(&reports_page, t(Key::MenuReports));
+        let report_table = table(&reports_page, rect(24.0, H - 260.0, MID - 48.0, 170.0), &[("report", Key::MenuReports, 400)], sel!(pickReport:));
+        report_table.setHeaderView(None);
+        let text_scroll = NSTextView::scrollableTextView(mtm);
+        text_scroll.setFrame(rect(24.0, 64.0, MID - 48.0, H - 336.0));
+        text_scroll.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
+        let report_text = text_scroll.documentView().unwrap().downcast::<NSTextView>().expect("a text view");
+        report_text.setEditable(false);
+        report_text.setFont(NSFont::userFixedPitchFontOfSize(11.0).as_deref());
+        report_text.setTextContainerInset(NSSize::new(4.0, 6.0));
+        reports_page.addSubview(&text_scroll);
+        button(&reports_page, Key::OpenFolder, sel!(openReports:), rect(18.0, 16.0, 190.0, 32.0));
+        button(&reports_page, Key::Copy, sel!(copyReport:), rect(214.0, 16.0, 130.0, 32.0));
+
         // The chat: its own column (beside the game later).
         let column = NSView::initWithFrame(NSView::alloc(mtm), rect(W - CHAT, 0.0, CHAT, H));
         view.addSubview(&column);
@@ -780,7 +835,8 @@ impl Launcher {
         window.makeKeyAndOrderFront(None);
         let iv = self.ivars();
         let _ = (iv.window.set(window), iv.user.set(user), iv.sign_in.set(sign_in), iv.menu.set(menu), iv.said.set(said));
-        *iv.pages.borrow_mut() = vec![games_page, lobby_page, game_page];
+        *iv.pages.borrow_mut() = vec![games_page, lobby_page, game_page, reports_page];
+        let _ = (iv.report_table.set(report_table), iv.report_text.set(report_text));
         let _ = (iv.search.set(search), iv.filters.set(filters), iv.filter_row.set(filter_row), iv.players.set(players), iv.layout.set(layout), iv.hosted.set(hosted));
         let _ = (iv.hide.set(hide), iv.hidden_said.set(hidden_said));
         self.draw_hidden();
@@ -797,6 +853,7 @@ impl Launcher {
         crate::update::start(lobby.clone());
         let _ = iv.lobby.set(lobby);
         iv.menu.get().unwrap().reloadData();
+        crate::report::check_last();
         self.show_page(0);
         self.show();
         self.draw_lobby();
@@ -820,6 +877,36 @@ impl Launcher {
             p.setHidden(j != i);
         }
         select(iv.menu.get().unwrap(), Some(i));
+        if PAGES.get(i) == Some(&Page::Reports) {
+            self.draw_reports();
+        }
+    }
+
+    /// The report chosen, if one is.
+    fn chosen_report(&self) -> Option<std::path::PathBuf> {
+        let iv = self.ivars();
+        let row = usize::try_from(iv.report_table.get()?.selectedRow()).ok()?;
+        iv.reports.borrow().get(row).map(|r| r.path.clone())
+    }
+
+    /// The chosen report's text shown.
+    fn draw_report(&self) {
+        let text = self.chosen_report().map(|p| crate::report::text(&p)).unwrap_or_default();
+        self.ivars().report_text.get().unwrap().setString(&NSString::from_str(&text));
+    }
+
+    /// The reports listed again, the newest chosen and shown.
+    fn draw_reports(&self) {
+        let iv = self.ivars();
+        *iv.reports.borrow_mut() = crate::report::list();
+        let table = iv.report_table.get().unwrap();
+        table.reloadData();
+        if iv.reports.borrow().is_empty() {
+            iv.report_text.get().unwrap().setString(&NSString::from_str(t(Key::NoReports)));
+        } else {
+            select(table, Some(0));
+            self.draw_report();
+        }
     }
 
     /// The folder, what's there, whether Play can.
@@ -840,6 +927,9 @@ impl Launcher {
         let is = |c: &OnceCell<Retained<NSTableView>>| c.get().is_some_and(|g| std::ptr::eq(&**g, table));
         if is(&iv.menu) {
             return PAGES.get(row).map(|p| p.title().to_string());
+        }
+        if is(&iv.report_table) {
+            return iv.reports.borrow().get(row).map(|r| r.title.clone());
         }
         let text = if is(&iv.games) {
             common::game_cell(iv.game_list.borrow().get(row)?, &col)

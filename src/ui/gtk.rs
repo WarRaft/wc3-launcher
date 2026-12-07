@@ -176,15 +176,40 @@ struct Ui {
     chat: gtk::Entry,
     chat_drawn: RefCell<(String, usize, String)>,
     drawn: Cell<u64>,
+    // Reports.
+    report_list: gtk::ListBox,
+    report_text: gtk::TextView,
+    reports: RefCell<Vec<crate::report::Report>>,
 }
 
 impl Ui {
     fn show_page(&self, page: Page) {
         self.pages.set_visible_child_name(&format!("{page:?}"));
+        if page == Page::Reports {
+            self.draw_reports();
+        }
         if let Some(row) = self.menu.row_at_index(page.index() as i32) {
             let was = self.drawing.replace(true);
             self.menu.select_row(Some(&row));
             self.drawing.set(was);
+        }
+    }
+
+    /// The reports listed again (the newest chosen), its text shown.
+    fn draw_reports(&self) {
+        while let Some(row) = self.report_list.row_at_index(0) {
+            self.report_list.remove(&row);
+        }
+        let all = crate::report::list();
+        for r in &all {
+            self.report_list.append(&gtk::Label::builder().label(&r.title).xalign(0.0).margin_top(4).margin_bottom(4).margin_start(6).build());
+        }
+        let empty = all.is_empty();
+        *self.reports.borrow_mut() = all;
+        if empty {
+            self.report_text.buffer().set_text(t(Key::NoReports));
+        } else if let Some(row) = self.report_list.row_at_index(0) {
+            self.report_list.select_row(Some(&row));
         }
     }
 
@@ -427,6 +452,7 @@ fn menu_row(page: Page) -> gtk::ListBoxRow {
         Page::Games => "input-gaming-symbolic",
         Page::Lobby => "system-users-symbolic",
         Page::Game => "emblem-system-symbolic",
+        Page::Reports => "text-x-generic-symbolic",
     };
     let b = gtk::Box::builder().spacing(10).margin_top(7).margin_bottom(7).margin_start(8).build();
     b.append(&gtk::Image::from_icon_name(icon));
@@ -576,6 +602,21 @@ fn build(app: &gtk::Application) {
     play_button.add_css_class("suggested-action");
     game_page.append(&play_button);
     pages.add_named(&game_page, Some(&format!("{:?}", Page::Game)));
+
+    // Reports: each run of the game's (report.rs), its text, the folder.
+    let reports_page = page_box();
+    reports_page.append(&heading(t(Key::MenuReports)));
+    let report_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).build();
+    reports_page.append(&gtk::ScrolledWindow::builder().child(&report_list).height_request(150).has_frame(true).build());
+    let report_text = gtk::TextView::builder().editable(false).monospace(true).wrap_mode(gtk::WrapMode::WordChar).left_margin(6).right_margin(6).top_margin(6).bottom_margin(6).build();
+    reports_page.append(&gtk::ScrolledWindow::builder().child(&report_text).vexpand(true).has_frame(true).build());
+    let report_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let open_folder = gtk::Button::with_label(t(Key::OpenFolder));
+    let copy_report = gtk::Button::with_label(t(Key::Copy));
+    report_buttons.append(&open_folder);
+    report_buttons.append(&copy_report);
+    reports_page.append(&report_buttons);
+    pages.add_named(&reports_page, Some(&format!("{:?}", Page::Reports)));
     columns.append(&pages);
     columns.append(&gtk::Separator::new(gtk::Orientation::Vertical));
 
@@ -636,6 +677,9 @@ fn build(app: &gtk::Application) {
         joined_drawn: RefCell::default(),
         path,
         status: status_label.clone(),
+        report_list: report_list.clone(),
+        report_text: report_text.clone(),
+        reports: RefCell::new(Vec::new()),
         play: play_button.clone(),
         chat_rooms: chat_rooms.clone(),
         room_ids: RefCell::default(),
@@ -651,7 +695,29 @@ fn build(app: &gtk::Application) {
     menu.connect_row_selected(move |_, row| {
         if let Some(p) = row.and_then(|r| PAGES.get(r.index() as usize)) {
             u.pages.set_visible_child_name(&format!("{p:?}"));
+            if *p == Page::Reports {
+                u.draw_reports();
+            }
         }
+    });
+    let u = ui.clone();
+    report_list.connect_row_selected(move |_, row| {
+        if let Some(r) = row.and_then(|r| u.reports.borrow().get(r.index() as usize).map(|r| r.path.clone())) {
+            u.report_text.buffer().set_text(&crate::report::text(&r));
+        }
+    });
+    let u = ui.clone();
+    open_folder.connect_clicked(move |_| {
+        let chosen = u.report_list.selected_row().and_then(|r| u.reports.borrow().get(r.index() as usize).map(|r| r.path.clone()));
+        if let Err(e) = crate::report::show(chosen.as_deref()) {
+            u.status.set_text(&e);
+        }
+    });
+    let u = ui.clone();
+    copy_report.connect_clicked(move |_| {
+        let b = u.report_text.buffer();
+        u.window.clipboard().set_text(&b.text(&b.start_iter(), &b.end_iter(), false));
+        u.said.set_text(t(Key::Copied));
     });
     let u = ui.clone();
     sign_in.connect_clicked(move |_| if u.lobby.view().user.is_some() { u.lobby.sign_out() } else { u.lobby.sign_in() });
@@ -805,7 +871,14 @@ fn build(app: &gtk::Application) {
     }
     ui.draw();
     let u = ui.clone();
+    crate::report::check_last();
     gtk::glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+        // A game that stopped: said, its report shown.
+        if let Some(said) = crate::report::stopped() {
+            u.status.set_text(&said);
+            u.said.set_text(&said);
+            u.show_page(Page::Reports);
+        }
         u.draw();
         gtk::glib::ControlFlow::Continue
     });

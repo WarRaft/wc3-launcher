@@ -59,6 +59,9 @@ const PLAY: usize = 115;
 const ROOMS: usize = 116;
 const CHAT_LINE: usize = 117;
 const SAY: usize = 118;
+const REPORTS: usize = 119;
+const SHOW_REPORT: usize = 120;
+const COPY_REPORT: usize = 121;
 /// A slot's pop-ups: `SLOTS + row * 5 + (who, team, color, race, handicap)`.
 const SLOTS: usize = 200;
 const SLOT_WHAT: [&str; 5] = ["who", "team", "color", "race", "handicap"];
@@ -85,7 +88,7 @@ struct Ui {
     sign_in: HWND,
     menu: HWND,
     said: HWND,
-    pages: [HWND; 3],
+    pages: [HWND; 4],
     // Games.
     search: HWND,
     filters: HWND,
@@ -126,10 +129,15 @@ struct Ui {
     chat: HWND,
     chat_drawn: (String, usize, String),
     drawn: u64,
+    // Reports: their list, the chosen one's text.
+    report_list: HWND,
+    report_text: HWND,
 }
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    /// The reports listed (their files), as the list's rows.
+    static REPORT_LIST: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
     /// The swatches' brushes (their labels' colour), apart from the state:
     /// asked while the window draws.
     static SWATCHES: RefCell<Vec<(HWND, HBRUSH)>> = const { RefCell::new(Vec::new()) };
@@ -428,6 +436,32 @@ impl Ui {
             shown(h, *p == page);
         }
         unsafe { SendMessageW(self.menu, LB_SETCURSEL, Some(WPARAM(page.index())), None) };
+        if page == Page::Reports {
+            self.draw_reports();
+        }
+    }
+
+    /// The reports listed again, the newest chosen and shown.
+    fn draw_reports(&self) {
+        let all = crate::report::list();
+        unsafe { SendMessageW(self.report_list, LB_RESETCONTENT, None, None) };
+        for r in &all {
+            let w = HSTRING::from(r.title.as_str());
+            unsafe { SendMessageW(self.report_list, LB_ADDSTRING, None, Some(LPARAM(w.as_ptr() as isize))) };
+        }
+        if all.is_empty() {
+            set_text(self.report_text, t(Key::NoReports));
+        } else {
+            unsafe { SendMessageW(self.report_list, LB_SETCURSEL, Some(WPARAM(0)), None) };
+            set_text(self.report_text, &crate::report::text(&all[0].path).replace("\r\n", "\n").replace('\n', "\r\n"));
+        }
+        REPORT_LIST.with_borrow_mut(|l| *l = all.into_iter().map(|r| r.path).collect());
+    }
+
+    /// The report chosen in the list, if one is.
+    fn chosen_report(&self) -> Option<std::path::PathBuf> {
+        let i = usize::try_from(unsafe { SendMessageW(self.report_list, LB_GETCURSEL, None, None) }.0).ok()?;
+        REPORT_LIST.with_borrow(|l| l.get(i).cloned())
     }
 
     /// The folder, what's there, whether Play can.
@@ -616,6 +650,21 @@ impl Ui {
                 }
             }
             (SEARCH, EN_CHANGE) => self.search(),
+            (REPORTS, LBN_SELCHANGE) => {
+                let text = self.chosen_report().map(|p| crate::report::text(&p)).unwrap_or_default();
+                set_text(self.report_text, &text.replace("\r\n", "\n").replace('\n', "\r\n"));
+            }
+            (SHOW_REPORT, BN_CLICKED) => {
+                if let Err(e) = crate::report::show(self.chosen_report().as_deref()) {
+                    set_text(self.said, &e);
+                }
+            }
+            (COPY_REPORT, BN_CLICKED) => unsafe {
+                // The edit's own Copy of all its text.
+                SendMessageW(self.report_text, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                SendMessageW(self.report_text, WM_COPY, None, None);
+                set_text(self.said, t(Key::Copied));
+            },
             (FILTERS, BN_CLICKED) => {
                 self.filters_shown = !self.filters_shown;
                 self.lay_filters();
@@ -758,7 +807,15 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             LRESULT(0)
         }
         WM_TIMER => {
-            with_ui(|ui| ui.draw());
+            with_ui(|ui| {
+                // A game that stopped: said, its report shown.
+                if let Some(said) = crate::report::stopped() {
+                    set_text(ui.status, &said);
+                    set_text(ui.said, &said);
+                    ui.show_page(Page::Reports);
+                }
+                ui.draw()
+            });
             LRESULT(0)
         }
         WM_CTLCOLORSTATIC => label_color(wparam, lparam),
@@ -1051,7 +1108,7 @@ pub fn run() {
         let user = child(hwnd, st, "", ellipsis, 0, (22, 22, SIDE - 40, 22), scale, font);
         set_font(user, bold);
         let sign_in = child(hwnd, bt, t(Key::SignIn), push, SIGN_IN, (16, 50, SIDE - 32, 30), scale, font);
-        let menu = child(hwnd, w!("LISTBOX"), "", LBS_NOTIFY as u32 | WS_TABSTOP.0, MENU, (16, 96, SIDE - 32, 100), scale, font);
+        let menu = child(hwnd, w!("LISTBOX"), "", LBS_NOTIFY as u32 | WS_TABSTOP.0, MENU, (16, 96, SIDE - 32, 130), scale, font);
         SendMessageW(menu, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM((30.0 * scale) as isize)));
         for p in PAGES {
             let w = HSTRING::from(format!("  {}", p.title()));
@@ -1117,6 +1174,15 @@ pub fn run() {
         let status_label = child(game_page, st, "", 0, 0, (PAD, 166, wide, 40), scale, font);
         let play_button = child(game_page, bt, t(Key::Play), push, PLAY, (PAD, 212, 130, 30), scale, font);
 
+        // Reports: each run of the game's (report.rs), its text, the file.
+        let reports_page = page();
+        heading(reports_page, t(Key::MenuReports));
+        let report_list = child(reports_page, w!("LISTBOX"), "", LBS_NOTIFY as u32 | WS_VSCROLL.0 | WS_BORDER.0 | WS_TABSTOP.0, REPORTS, (PAD, 70, wide, 150), scale, font);
+        let text_style = WS_BORDER.0 | WS_VSCROLL.0 | WS_HSCROLL.0 | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32 | ES_AUTOHSCROLL as u32;
+        let report_text = child(reports_page, ed, "", text_style, 0, (PAD, 230, wide, H - 230 - 64), scale, font);
+        child(reports_page, bt, t(Key::OpenFolder), push, SHOW_REPORT, (PAD, H - 50, 190, 30), scale, font);
+        child(reports_page, bt, t(Key::Copy), push, COPY_REPORT, (PAD + 200, H - 50, 130, 30), scale, font);
+
         // The chat: its room, its lines, a line to say.
         let cx = SIDE + MID + 16;
         let cw = CHAT - 32;
@@ -1137,7 +1203,7 @@ pub fn run() {
             sign_in,
             menu,
             said,
-            pages: [games_page, lobby_page, game_page],
+            pages: [games_page, lobby_page, game_page, reports_page],
             search,
             filters,
             filter_row: vec![players_label, players, layout_label, layout, hide, hidden_said],
@@ -1174,7 +1240,10 @@ pub fn run() {
             chat,
             chat_drawn: Default::default(),
             drawn: 0,
+            report_list,
+            report_text,
         };
+        crate::report::check_last();
         ui.show_page(Page::Games);
         ui.show();
         ui.draw_hidden();
