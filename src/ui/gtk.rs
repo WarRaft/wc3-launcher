@@ -6,6 +6,14 @@
 //! (through its portal, where there is one). Drawn again from the lobby
 //! on a timer; what the window sets itself while drawing isn't sent back
 //! (`drawing`).
+//!
+//! **The game in the window** (game.rs): the window becomes the game (4:3,
+//! three quarters of the screen's height) with the chat column beside it.
+//! The game draws in a surface of its own over a widget of the window's
+//! (a Wayland subsurface, an X11 child window: wc3-run's
+//! `host/embed_linux.rs`); the widget's events given to the game (keys by
+//! their evdev codes as Windows' virtual keys); GTK's events taken at the
+//! game's pumps (the main context's iterations, on the main thread).
 
 use super::common::{self, PAGES, Page, ROWS, Who};
 use crate::lobby::{Hosted, Lobby, MapQuery, Room, SiteMap};
@@ -126,6 +134,10 @@ struct Row {
 
 struct Ui {
     window: gtk::ApplicationWindow,
+    columns: gtk::Box,
+    chat_column: gtk::Box,
+    /// The game's place, while it runs.
+    game_area: RefCell<Option<gtk::DrawingArea>>,
     settings: RefCell<Settings>,
     lobby: Lobby,
     /// Set while the window draws: its own changes aren't sent.
@@ -641,6 +653,9 @@ fn build(app: &gtk::Application) {
     crate::update::start(lobby.clone());
     let ui = Rc::new(Ui {
         window: window.clone(),
+        columns: columns.clone(),
+        chat_column: chat_column.clone(),
+        game_area: RefCell::default(),
         settings: RefCell::new(settings),
         lobby,
         drawing: Cell::new(false),
@@ -831,6 +846,10 @@ fn build(app: &gtk::Application) {
     let send = move || {
         u.lobby.chat_say(&u.chat.text());
         u.chat.set_text("");
+        // In the game: the line said, the keys the game's again.
+        if let Some(a) = u.game_area.borrow().as_ref() {
+            a.grab_focus();
+        }
     };
     let s2 = send.clone();
     say.connect_clicked(move |_| s2());
@@ -879,15 +898,268 @@ fn build(app: &gtk::Application) {
             u.said.set_text(&said);
             u.show_page(Page::Reports);
         }
+        if common::play_at_start() {
+            u.play.emit_clicked();
+        }
+        if !crate::game::running()
+            && u.game_area.borrow().is_none()
+            && let Some(a) = crate::game::asked()
+        {
+            start_game(&u, a);
+        }
         u.draw();
         gtk::glib::ControlFlow::Continue
+    });
+    // Closing while the game runs asks the game (in a game it asks first).
+    window.connect_close_request(|_| {
+        if crate::game::running() {
+            crate::game::close();
+            gtk::glib::Propagation::Stop
+        } else {
+            gtk::glib::Propagation::Proceed
+        }
     });
     window.present();
 }
 
 pub fn run() {
+    // GTK drawn by cairo, not OpenGL: the game's GPU (wgpu's GL among
+    // them) on the same thread, its contexts made current there; X11's EGL
+    // refuses one while GTK's is (BadAccess). The window's drawing is
+    // little.
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        // SAFETY: before GTK and the launcher's threads.
+        unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
+    }
     let app = gtk::Application::builder().application_id("org.warraft.Launcher").build();
     app.connect_activate(build);
     // GTK reads no arguments of ours.
     app.run_with_args::<&str>(&[]);
+}
+
+/// The game in the window, the chat beside it: the other columns hidden, a
+/// widget of the game's size in their place; once it's laid out (its place
+/// in the window's surface known) the game runs, from an idle callback (the
+/// timer's own source free to fire in the game's pumps).
+fn start_game(ui: &Rc<Ui>, a: crate::game::Asked) {
+    let window = &ui.window;
+    let Some(surface) = window.surface() else { return };
+    let display = gtk::prelude::RootExt::display(window);
+    let scale = surface.scale_factor().max(1) as f64;
+    let monitor = display.monitor_at_surface(&surface).map(|m| m.geometry());
+    let (mw, mh) = monitor.map(|g| (g.width(), g.height())).unwrap_or((1920, 1080));
+    // Three quarters of the screen's height, the chat beside it within its width.
+    let h = (((mh as f64 * 0.75).min((mw as f64 * 0.95 - (CHAT + 28) as f64) * 0.75) / 8.0).floor() * 8.0) as i32;
+    let w = (h as f64 * 4.0 / 3.0).round() as i32;
+    let mut child = ui.columns.first_child();
+    while let Some(c) = child {
+        if c != *ui.chat_column.upcast_ref::<gtk::Widget>() {
+            c.set_visible(false);
+        }
+        child = c.next_sibling();
+    }
+    let area = gtk::DrawingArea::builder().content_width(w).content_height(h).width_request(w).height_request(h).focusable(true).can_focus(true).hexpand(false).vexpand(false).halign(gtk::Align::Start).valign(gtk::Align::Start).build();
+    area.set_cursor_from_name(Some("none"));
+    ui.columns.prepend(&area);
+    ui.chat_column.set_hexpand(true);
+    window.set_resizable(false);
+    window.set_default_size(w + CHAT + 28, h);
+    input(&area);
+    window.connect_is_active_notify(|w| wc3_run::win::host::embed_focused(w.is_active()));
+    *ui.game_area.borrow_mut() = Some(area.clone());
+    let kind = match handles(&display, &surface) {
+        Some(k) => k,
+        None => {
+            eprintln!("wc3-launcher: neither Wayland's nor X11's window: the game by wc3-run");
+            return;
+        }
+    };
+    let asked = RefCell::new(Some(a));
+    let screen = ((mw as f64 * scale) as u32, (mh as f64 * scale) as u32);
+    area.add_tick_callback(move |area, _| {
+        // Laid out at its size (the window resized first).
+        let Some(at) = place(area).filter(|_| area.width() == w && area.height() == h) else { return gtk::glib::ControlFlow::Continue };
+        let Some(a) = asked.borrow_mut().take() else { return gtk::glib::ControlFlow::Break };
+        area.grab_focus();
+        let size = (area.width() as f64, area.height() as f64);
+        // The surface kept over the widget (the window's frame can change).
+        let was = Cell::new(at);
+        area.add_tick_callback(move |area, _| {
+            if let Some(p) = place(area).filter(|p| *p != was.get()) {
+                was.set(p);
+                wc3_run::win::host::embed_move(p.0, p.1);
+            }
+            gtk::glib::ControlFlow::Continue
+        });
+        gtk::glib::idle_add_local_once(move || {
+            wc3_run::win::host::embed(wc3_run::win::host::EmbedParent { kind, at, size, scale, screen, pump });
+            crate::game::run(a);
+        });
+        gtk::glib::ControlFlow::Break
+    });
+}
+
+/// GTK's events taken (none waited for): at the game's pumps.
+fn pump() {
+    let c = gtk::glib::MainContext::default();
+    for _ in 0..64 {
+        if !c.iteration(false) {
+            break;
+        }
+    }
+}
+
+/// The widget's place in its window's surface (logical pixels), once laid out.
+fn place(area: &gtk::DrawingArea) -> Option<(i32, i32)> {
+    if area.width() <= 0 || !area.is_mapped() {
+        return None;
+    }
+    let native = area.native()?;
+    let (x, y) = area.translate_coordinates(&native, 0.0, 0.0)?;
+    let (sx, sy) = native.surface_transform();
+    Some(((x + sx).round() as i32, (y + sy).round() as i32))
+}
+
+/// The window's surface for wc3-run: Wayland's or X11's.
+fn handles(display: &gtk::gdk::Display, surface: &gtk::gdk::Surface) -> Option<wc3_run::win::host::EmbedKind> {
+    use gtk::glib::translate::ToGlibPtr;
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn gdk_wayland_display_get_wl_display(d: *mut c_void) -> *mut c_void;
+        fn gdk_wayland_surface_get_wl_surface(s: *mut c_void) -> *mut c_void;
+        fn gdk_x11_display_get_xdisplay(d: *mut c_void) -> *mut c_void;
+        fn gdk_x11_surface_get_xid(s: *mut c_void) -> std::ffi::c_ulong;
+    }
+    let d: *mut gtk::gdk::ffi::GdkDisplay = display.to_glib_none().0;
+    let s: *mut gtk::gdk::ffi::GdkSurface = surface.to_glib_none().0;
+    let name = display.type_().name();
+    // SAFETY: each backend's own functions on its own objects.
+    unsafe {
+        match name {
+            "GdkWaylandDisplay" => Some(wc3_run::win::host::EmbedKind::Wayland { display: gdk_wayland_display_get_wl_display(d as _) as usize, surface: gdk_wayland_surface_get_wl_surface(s as _) as usize }),
+            "GdkX11Display" => Some(wc3_run::win::host::EmbedKind::X11 { display: gdk_x11_display_get_xdisplay(d as _) as usize, window: gdk_x11_surface_get_xid(s as _) as u64 }),
+            _ => None,
+        }
+    }
+}
+
+/// The game's widget's events given to the game.
+fn input(area: &gtk::DrawingArea) {
+    use wc3_run::win::host as h;
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_motion(|_, x, y| h::embed_mouse(x, y));
+    motion.connect_leave(|_| h::embed_left());
+    area.add_controller(motion);
+    let click = gtk::GestureClick::builder().button(0).build();
+    let button = |g: &gtk::GestureClick| match g.current_button() {
+        1 => Some(0),
+        3 => Some(1),
+        2 => Some(2),
+        _ => None,
+    };
+    let a = area.clone();
+    click.connect_pressed(move |g, _, x, y| {
+        // The keys the game's again.
+        a.grab_focus();
+        h::embed_mouse(x, y);
+        if let Some(b) = button(g) {
+            h::embed_button(b, true);
+        }
+    });
+    click.connect_released(move |g, _, x, y| {
+        h::embed_mouse(x, y);
+        if let Some(b) = button(g) {
+            h::embed_button(b, false);
+        }
+    });
+    area.add_controller(click);
+    // Notches (touchpads' smooth scrolling added up to them).
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE);
+    scroll.connect_scroll(|_, _, dy| {
+        // GTK's down positive; Windows' up, 120 a notch.
+        h::embed_wheel((-dy * 120.0) as i32);
+        gtk::glib::Propagation::Stop
+    });
+    area.add_controller(scroll);
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(|_, keyval, code, state| {
+        let Some(k) = vk(code) else { return gtk::glib::Propagation::Stop };
+        // The text typed (Windows' characters: Enter 13, Backspace 8); none
+        // with Ctrl (the game's shortcuts), none for Delete (127).
+        let text = keyval.to_unicode().filter(|c| *c != '\u{7F}' && !state.contains(gtk::gdk::ModifierType::CONTROL_MASK)).map(|c| c.to_string());
+        h::embed_key(k, true, text.as_deref());
+        gtk::glib::Propagation::Stop
+    });
+    keys.connect_key_released(|_, _, code, _| {
+        if let Some(k) = vk(code) {
+            h::embed_key(k, false, None);
+        }
+    });
+    area.add_controller(keys);
+}
+
+/// A key's hardware code (evdev's plus 8, X11's and Wayland's) as Windows'
+/// virtual key.
+fn vk(code: u32) -> Option<u32> {
+    const LETTERS: [(u32, u8); 26] = [
+        (16, b'Q'), (17, b'W'), (18, b'E'), (19, b'R'), (20, b'T'), (21, b'Y'), (22, b'U'), (23, b'I'), (24, b'O'), (25, b'P'),
+        (30, b'A'), (31, b'S'), (32, b'D'), (33, b'F'), (34, b'G'), (35, b'H'), (36, b'J'), (37, b'K'), (38, b'L'),
+        (44, b'Z'), (45, b'X'), (46, b'C'), (47, b'V'), (48, b'B'), (49, b'N'), (50, b'M'),
+    ];
+    let e = code.checked_sub(8)?;
+    if let Some((_, l)) = LETTERS.iter().find(|(c, _)| *c == e) {
+        return Some(*l as u32);
+    }
+    Some(match e {
+        2..=10 => 0x31 + (e - 2),
+        11 => 0x30,
+        59..=68 => 0x70 + (e - 59),
+        87 => 0x7A,
+        88 => 0x7B,
+        1 => 0x1B,
+        12 => 0xBD,
+        13 => 0xBB,
+        14 => 0x08,
+        15 => 0x09,
+        26 => 0xDB,
+        27 => 0xDD,
+        28 | 96 => 0x0D,
+        29 | 97 | 125 | 126 => 0x11,
+        39 => 0xBA,
+        40 => 0xDE,
+        41 => 0xC0,
+        42 | 54 => 0x10,
+        43 => 0xDC,
+        51 => 0xBC,
+        52 => 0xBE,
+        53 => 0xBF,
+        55 => 0x6A,
+        56 | 100 => 0x12,
+        57 => 0x20,
+        71 => 0x67,
+        72 => 0x68,
+        73 => 0x69,
+        74 => 0x6D,
+        75 => 0x64,
+        76 => 0x65,
+        77 => 0x66,
+        78 => 0x6B,
+        79 => 0x61,
+        80 => 0x62,
+        81 => 0x63,
+        82 => 0x60,
+        83 => 0x6E,
+        98 => 0x6F,
+        102 => 0x24,
+        103 => 0x26,
+        104 => 0x21,
+        105 => 0x25,
+        106 => 0x27,
+        107 => 0x23,
+        108 => 0x28,
+        109 => 0x22,
+        110 => 0x2D,
+        111 => 0x2E,
+        _ => return None,
+    })
 }

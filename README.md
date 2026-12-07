@@ -10,7 +10,7 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
 - **Code:** `src/main.rs`; `src/ui/` (`common.rs`: what the window shows,
   worked out once — table cells, buttons, a slot's choices, chat rooms,
   hidden tag sets; each system's file only draws it); `src/game.rs` (the
-  game in the window on macOS; `game::prepare`, `game::join::hiding`);
+  game in the window; `game::prepare`, `game::join::hiding`);
   `src/lobby.rs`; `src/signin.rs`; `src/desktop.rs` (Linux entries);
   `src/report.rs` (each run's report);
   `src/text.rs` (words); `build.rs` (linked as wc3-run's).
@@ -30,7 +30,9 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   lobby as it changes; `--start` (owner) starts once two are in with the
   map.
 - **Env:** `WARRAFT_URL` (default https://warraft.org), `WC3_RUN`,
-  `WC3_LAUNCHER_NO_UPDATE=1` (no updates), `WC3_LAUNCHER_THEME=dark|light`
+  `WC3_LAUNCHER_NO_UPDATE=1` (no updates), `WC3_LAUNCHER_PLAY=1` (Play
+  pressed once at the start: the game in the window with no clicks, for
+  tests), `WC3_LAUNCHER_THEME=dark|light`
   (Windows: instead of the system's).
 - **Related:** website-rs (site, `/api/ws`, `/api/play`, `/api/maps`),
   wc3-host (the bot in the site), wc3-run (the game).
@@ -117,13 +119,33 @@ Three columns as the system's Settings:
   else the one chosen in Games); the joined game's players'. New lines of
   another room counted in its name.
 
-**In the game (macOS):** the window becomes the game (4:3, three quarters
-of the screen's height) with the chat column beside it; the chat field
+**In the game:** wc3-run in the launcher's process (`game.rs`), on the
+main thread, the window's events taken at the game's pumps; the window
+becomes the game (4:3, three quarters of the screen's height, the chat
+within the screen's width) with the chat column beside it; the chat field
 clicked takes the keys, the game clicked takes them back, Enter says the
 line and returns keys. Closing or Quit asks the game to close (in a game
-it asks first). Play without a lobby shows the game at once. On Windows
-and Linux the game is its own window, the chat in the launcher's (Win32
-list views and combo boxes; GTK column views and drop-downs).
+it asks first); the game's end starts the launcher again (exec; Windows: a
+new process). Play without a lobby shows the game at once. Each system:
+
+- **macOS:** an `NSView` the game draws in, AppKit's events read from
+  its queue (wc3-run's `host/embed.rs`).
+- **Linux:** a `DrawingArea` the game's size, the game's surface over it
+  (Wayland subsurface or X11 child window: wc3-run's
+  `host/embed_linux.rs`); the area's controllers give the game the pointer,
+  the wheel (notches) and keys (hardware codes, evdev's + 8, as Windows'
+  virtual keys; the text by the keyval, none with Ctrl); the window's
+  activity its focus. The game starts once the area is laid out at its
+  size (a tick callback), from an idle callback (the window's timer free to
+  fire in the game's pumps). GTK draws with cairo (`GSK_RENDERER`, unless
+  set): wgpu's GL and GTK's on one thread clash on X11.
+- **Windows:** winit's child window (wc3-run's `embed_in`) at the left of
+  the client area; the side and the pages hidden, the chat moved beside.
+  A click on the game (`WM_PARENTNOTIFY`) and the window's own focus
+  (`WM_SETFOCUS`) give the game's child the keys (the visible child there:
+  `ChildWindowFromPointEx`); Enter in the chat's line by a subclass (no
+  `IsDialogMessage` in the game's pumps). Started from the timer outside
+  the state's borrow (the game's pumps send the window its messages).
 
 ## Reference: the lobby
 
@@ -211,6 +233,12 @@ list views and combo boxes; GTK column views and drop-downs).
 
 ## Tested
 
+- The game in the window (2026-12-07, `WC3_LAUNCHER_PLAY=1`): Linux VM
+  (Ubuntu 22.04 ARM64, GNOME 42) on Wayland and on X11 (`GDK_BACKEND=x11`:
+  a click opened Single Player, Escape went back, by xdotool; the window's
+  close: the game left, the launcher again); Windows 11 VM (a click and
+  Escape by SendInput, the window's close: the game left, a new launcher).
+  The game's menu drawn beside the chat on both.
 - Lobby in the window (macOS, local site): maps table (four maps), Lost
   Temple hosted, a second user by `join`; the host's race (Orc) and an open
   slot made Computer (Normal) seen by the second player.

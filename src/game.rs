@@ -1,12 +1,15 @@
-//! The game in the launcher's window (macOS): wc3-run as a library, in
-//! the launcher's process, drawing in a view of its window and taking its
-//! events from there (wc3-run's `host/embed.rs`). One process from the
+//! The game in the launcher's window: wc3-run as a library, in the
+//! launcher's process, drawing in its window: macOS a view of it (its
+//! events taken from AppKit's queue: wc3-run's `host/embed.rs`), Linux a
+//! Wayland subsurface or an X11 child window over a widget of GTK's (the
+//! widget's events given to the game: `host/embed_linux.rs`), Windows a
+//! child window of winit's (its events its own). One process from the
 //! lobby to the game's end: the site's connection (the lobby, the game's
 //! WebSocket) never handed over; the launcher's views can be laid over
 //! the game (a chat).
 //!
-//! The game runs on the main thread (AppKit's events are taken there, at
-//! the game's own pumps), from a timer of the window's. Its memory is
+//! The game runs on the main thread (the window's events are taken there,
+//! at the game's own pumps), from a timer of the window's. Its memory is
 //! reserved first of all, before AppKit maps into the low 4 GB
 //! ([`prepare`]). A game run leaves its state in the process: when it ends
 //! the launcher starts itself again (the same window, as it was opened).
@@ -64,9 +67,10 @@ pub fn asked() -> Option<Asked> {
     ASKED.lock().unwrap().take()
 }
 
-/// The game run in `view` (an `NSView` of the window), on the main thread;
-/// it never returns: when the game ends the launcher starts again.
-pub fn run(a: Asked, view: *mut std::ffi::c_void) -> ! {
+/// The game run in the window (its place given to wc3-run first: `embed`),
+/// on the main thread; it never returns: when the game ends the launcher
+/// starts again.
+pub fn run(a: Asked) -> ! {
     RUNNING.store(true, Ordering::Relaxed);
     for (k, v) in &a.env {
         // SAFETY: set on the main thread before the game reads them; the
@@ -77,7 +81,6 @@ pub fn run(a: Asked, view: *mut std::ffi::c_void) -> ! {
         let _ = std::env::set_current_dir(dir);
     }
     crate::report::in_process(&a.exe, &a.env);
-    wc3_run::win::host::embed(view);
     wc3_run::win::on_exit(|code| {
         log::info!("the game left ({code}): the launcher again");
         crate::report::in_process_ended(code);
@@ -103,11 +106,17 @@ pub fn close() {
 /// The launcher started again in this process (its arguments, not the
 /// game's settings).
 fn restart() -> ! {
-    use std::os::unix::process::CommandExt;
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(std::env::args().next().unwrap_or_default()));
     let mut c = std::process::Command::new(&exe);
-    c.args(std::env::args().skip(1)).env_remove("WC3RUN_JOIN").env_remove("WC3RUN_UDP_PORT");
-    let e = c.exec();
+    c.args(std::env::args().skip(1)).env_remove("WC3RUN_JOIN").env_remove("WC3RUN_UDP_PORT").env_remove("WC3_LAUNCHER_PLAY");
+    #[cfg(unix)]
+    let e = std::os::unix::process::CommandExt::exec(&mut c);
+    // Windows: no exec; a new launcher, this one gone.
+    #[cfg(windows)]
+    let e = match c.spawn() {
+        Ok(_) => std::process::exit(0),
+        Err(e) => e,
+    };
     eprintln!("wc3-launcher: not started again ({}): {e}", exe.display());
     std::process::exit(1)
 }

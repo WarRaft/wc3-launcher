@@ -446,3 +446,10 @@ mod tests {
         assert_eq!(completions(&["UjAPI".into(), "Map".into(), "ujapi2".into()], "#uj"), ["UjAPI", "ujapi2"]);
     }
 }
+
+/// `WC3_LAUNCHER_PLAY=1`: Play pressed once at the start (tests: the game
+/// in the window with no clicks). True the one time.
+pub fn play_at_start() -> bool {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    std::env::var_os("WC3_LAUNCHER_PLAY").is_some_and(|v| v == "1") && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
+}

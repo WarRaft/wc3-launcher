@@ -134,6 +134,9 @@ struct Ui {
     report_text: HWND,
 }
 
+/// The game's size in the window's pixels, while it runs.
+static GAME_AT: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
+
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     /// The reports listed (their files), as the list's rows.
@@ -807,15 +810,44 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             LRESULT(0)
         }
         WM_TIMER => {
-            with_ui(|ui| {
+            let asked = with_ui(|ui| {
                 // A game that stopped: said, its report shown.
                 if let Some(said) = crate::report::stopped() {
                     set_text(ui.status, &said);
                     set_text(ui.said, &said);
                     ui.show_page(Page::Reports);
                 }
-                ui.draw()
-            });
+                if common::play_at_start() {
+                    ui.command(PLAY, BN_CLICKED);
+                }
+                ui.draw();
+                crate::game::asked().filter(|_| !crate::game::running())
+            })
+            .flatten();
+            // Outside the state's borrow: the game's pumps send the window
+            // its messages (this one's timer too) as it runs.
+            if let Some(a) = asked {
+                start_game(hwnd, a);
+            }
+            LRESULT(0)
+        }
+        // Closing while the game runs asks the game (in a game it asks first).
+        WM_CLOSE if crate::game::running() => {
+            crate::game::close();
+            LRESULT(0)
+        }
+        // A click on the game (a child window of winit's): the keys its.
+        WM_PARENTNOTIFY if crate::game::running() && matches!((wparam.0 & 0xFFFF) as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            if GAME_AT.get().is_some_and(|g| x < g.0) {
+                game_focus(hwnd);
+            }
+            LRESULT(0)
+        }
+        // The window active again (its own focus: Windows gives it the
+        // window itself): the keys the game's.
+        WM_SETFOCUS if crate::game::running() => {
+            game_focus(hwnd);
             LRESULT(0)
         }
         WM_CTLCOLORSTATIC => label_color(wparam, lparam),
@@ -1262,6 +1294,83 @@ pub fn run() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+        }
+    }
+}
+
+/// The game in the window, the chat beside it: the window the game's size
+/// (4:3, three quarters of the work area's height, the chat within its
+/// width) and the chat's column; the side and the pages hidden; the game
+/// a child window of winit's at the window's left (wc3-run's `embed_in`).
+/// Never returns (the game's end starts the launcher again).
+fn start_game(hwnd: HWND, a: crate::game::Asked) {
+    let (scale, chat_ids) = match with_ui(|ui| (ui.scale, [ui.chat_rooms, ui.chat_log, ui.chat])) {
+        Some(x) => x,
+        None => return,
+    };
+    let px = |v: i32| (v as f64 * scale).round() as i32;
+    unsafe {
+        let mut work = RECT::default();
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let (ww, wh) = ((work.right - work.left) as f64, (work.bottom - work.top) as f64);
+        let gh = ((wh * 0.75).min((ww * 0.95 - px(CHAT) as f64) * 0.75) / 8.0).floor() as i32 * 8;
+        let gw = (gh as f64 * 4.0 / 3.0).round() as i32;
+        let _ = GAME_AT.set((gw, gh));
+        let say = GetDlgItem(Some(hwnd), SAY as i32).unwrap_or_default();
+        let chat: Vec<HWND> = chat_ids.into_iter().chain([say]).collect();
+        // The rest hidden (the side, the pages, the lines between).
+        let mut c = GetWindow(hwnd, GW_CHILD).unwrap_or_default();
+        while !c.is_invalid() {
+            if !chat.contains(&c) {
+                let _ = ShowWindow(c, SW_HIDE);
+            }
+            c = GetWindow(c, GW_HWNDNEXT).unwrap_or_default();
+        }
+        // The chat's column at the game's right, as tall as it.
+        let (cx, cw) = (gw + px(16), px(CHAT - 32));
+        let place = |h: HWND, y: i32, w: i32, hh: i32, x: i32| {
+            let _ = SetWindowPos(h, None, x, y, w, hh, SWP_NOZORDER);
+        };
+        place(chat_ids[0], px(20), cw, px(300), cx);
+        place(chat_ids[1], px(56), cw, gh - px(56 + 64), cx);
+        place(chat_ids[2], gh - px(48), cw - px(84), px(26), cx);
+        place(say, gh - px(50), px(76), px(30), cx + cw - px(76));
+        // Enter in the chat's line says it (IsDialogMessage's IDOK isn't
+        // there: the game's pumps take the window's messages).
+        let _ = SetWindowSubclass(chat_ids[2], Some(chat_enter), 2, 0);
+        let style = WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32);
+        let mut r = RECT { left: 0, top: 0, right: gw + px(CHAT), bottom: gh };
+        let _ = AdjustWindowRect(&mut r, style, false);
+        let (ow, oh) = (r.right - r.left, r.bottom - r.top);
+        let (x, y) = (work.left + ((work.right - work.left) - ow).max(0) / 2, work.top + ((work.bottom - work.top) - oh).max(0) / 2);
+        let _ = SetWindowPos(hwnd, None, x, y, ow, oh, SWP_NOZORDER);
+        let _ = InvalidateRect(Some(hwnd), None, true);
+        wc3_run::win::host::embed_in(hwnd.0 as isize, (0, 0), (gw as u32, gh as u32));
+    }
+    crate::game::run(a);
+}
+
+/// The chat's line in the game: Enter says it, the keys the game's again.
+extern "system" fn chat_enter(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+    unsafe {
+        if msg == WM_CHAR && wparam.0 == 13 {
+            let parent = GetParent(h).unwrap_or_default();
+            with_ui(|ui| ui.command(SAY, BN_CLICKED));
+            game_focus(parent);
+            return LRESULT(0);
+        }
+        DefSubclassProc(h, msg, wparam, lparam)
+    }
+}
+
+/// The keys the game's: its child window (at the window's left) focused.
+fn game_focus(hwnd: HWND) {
+    let Some(&(gw, gh)) = GAME_AT.get() else { return };
+    unsafe {
+        // The visible one there (the hidden pages are under it too).
+        let child = ChildWindowFromPointEx(hwnd, windows::Win32::Foundation::POINT { x: gw / 2, y: gh / 2 }, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
+        if child != hwnd && !child.is_invalid() {
+            let _ = SetFocus(Some(child));
         }
     }
 }

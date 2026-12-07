@@ -189,13 +189,17 @@ pub fn spawn(mut cmd: std::process::Command, exe: &Path, env: &[(&str, String)])
 /// The game about to run in the launcher's process: the process's stdout
 /// and stderr (wc3-run's log, its crash report) into a new report; on a
 /// terminal, the report's path said there first.
-#[cfg(target_os = "macos")]
 pub fn in_process(exe: &Path, env: &[(&str, String)]) {
-    use std::os::fd::AsRawFd;
     let Some((path, f)) = new(exe, env, true) else { return };
     if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
         eprintln!("wc3-launcher: the game's output: {}", path.display());
     }
+    into(f);
+}
+
+#[cfg(unix)]
+fn into(f: std::fs::File) {
+    use std::os::fd::AsRawFd;
     let fd = f.as_raw_fd();
     // SAFETY: the report's descriptor made the process's 1 and 2; it stays
     // open (leaked) for the process's life.
@@ -206,9 +210,22 @@ pub fn in_process(exe: &Path, env: &[(&str, String)]) {
     std::mem::forget(f);
 }
 
+/// Windows: the report the process's standard output and error (Rust's
+/// `stdout`/`stderr` ask for the handle at each write).
+#[cfg(windows)]
+fn into(f: std::fs::File) {
+    use std::os::windows::io::IntoRawHandle;
+    use windows::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    let h = windows::Win32::Foundation::HANDLE(f.into_raw_handle());
+    // SAFETY: the report's handle, open (leaked) for the process's life.
+    unsafe {
+        let _ = SetStdHandle(STD_OUTPUT_HANDLE, h);
+        let _ = SetStdHandle(STD_ERROR_HANDLE, h);
+    }
+}
+
 /// The game in the launcher's process ended by its own leave: its report
 /// finished (before the launcher starts again).
-#[cfg(target_os = "macos")]
 pub fn in_process_ended(code: i32) {
     eprintln!("\n{ENDED}: left ({code})");
 }
@@ -320,9 +337,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_crash_is_reported() {
+        let _env = crate::TEST_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = std::env::temp_dir().join(format!("wc3-launcher-report-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        // SAFETY: the only test reading these.
+        // SAFETY: the environment's tests one at a time (TEST_ENV).
         unsafe {
             std::env::set_var("XDG_CONFIG_HOME", &home);
             std::env::set_var("HOME", &home);

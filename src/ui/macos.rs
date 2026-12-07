@@ -268,6 +268,10 @@ define_class!(
                 iv.said.get().unwrap().setStringValue(&NSString::from_str(&said));
                 self.show_page(Page::Reports.index());
             }
+            if super::common::play_at_start() {
+                // SAFETY: the window's own button, on the main thread.
+                unsafe { self.ivars().play.get().unwrap().performClick(None) };
+            }
             if !crate::game::running() {
                 if let Some(a) = crate::game::asked() {
                     *self.ivars().asked.borrow_mut() = Some(a);
@@ -311,7 +315,8 @@ define_class!(
             window.makeKeyAndOrderFront(None);
             let _ = self.ivars().game_view.set(view.clone());
             let ptr = Retained::into_raw(view) as *mut std::ffi::c_void;
-            crate::game::run(a, ptr);
+            wc3_run::win::host::embed(ptr);
+            crate::game::run(a);
         }
 
         /// A page of the menu chosen.

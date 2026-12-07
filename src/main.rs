@@ -7,7 +7,6 @@
 
 #[cfg(target_os = "linux")]
 mod desktop;
-#[cfg(target_os = "macos")]
 mod game;
 mod lobby;
 mod report;
@@ -133,7 +132,6 @@ pub fn wc3_run() -> Option<PathBuf> {
 
 /// The game started by wc3-run (its own process: the launcher stays).
 pub fn play(exe: &Path) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
     if game::in_window() {
         game::ask(exe.to_path_buf(), Vec::new());
         return Ok(());
@@ -148,7 +146,6 @@ pub fn play(exe: &Path) -> Result<(), String> {
 /// `name` (wc3-run's `WC3RUN_JOIN`), its UDP 6112 at `udp` (two games on
 /// one machine apart), unless the one started before still runs.
 pub fn play_once(exe: &Path, name: &str, udp: u16) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
     if game::in_window() {
         game::ask(exe.to_path_buf(), vec![("WC3RUN_JOIN", name.to_string()), ("WC3RUN_UDP_PORT", udp.to_string())]);
         return Ok(());
@@ -276,10 +273,13 @@ fn main() {
     update::at_start();
     #[cfg(target_os = "linux")]
     desktop::install();
-    #[cfg(target_os = "macos")]
     game::prepare();
     ui::run();
 }
+
+/// The tests that set the environment (HOME ...): one at a time.
+#[cfg(test)]
+pub static TEST_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -287,6 +287,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
+        let _env = TEST_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("wc3-launcher-test-{}", std::process::id()));
         // SAFETY: the test's own process, one thread reading it.
         unsafe {
