@@ -13,9 +13,10 @@ pub enum Page {
     Games,
     Lobby,
     Game,
+    Settings,
     Reports,
 }
-pub const PAGES: [Page; 4] = [Page::Games, Page::Lobby, Page::Game, Page::Reports];
+pub const PAGES: [Page; 5] = [Page::Games, Page::Lobby, Page::Game, Page::Settings, Page::Reports];
 
 impl Page {
     pub fn title(self) -> &'static str {
@@ -23,6 +24,7 @@ impl Page {
             Page::Games => Key::MenuGames,
             Page::Lobby => Key::MenuLobby,
             Page::Game => Key::MenuGame,
+            Page::Settings => Key::MenuSettings,
             Page::Reports => Key::MenuReports,
         })
     }

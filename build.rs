@@ -13,4 +13,13 @@ fn main() {
         println!("cargo:rerun-if-changed=windows");
         embed_resource::compile("windows/launcher.rc", embed_resource::NONE).manifest_required().unwrap();
     }
+    // The game runs on the main thread (game.rs), its stack 64 MB as
+    // wc3-run's own (the guest's calls through replaced functions nest
+    // there; 8 MB isn't enough for a deep one). Linux: `big_stack`.
+    match (std::env::var("CARGO_CFG_TARGET_OS").as_deref(), std::env::var("CARGO_CFG_TARGET_ENV").as_deref()) {
+        (Ok("macos"), _) => println!("cargo:rustc-link-arg-bins=-Wl,-stack_size,0x4000000"),
+        (Ok("windows"), Ok("msvc")) => println!("cargo:rustc-link-arg-bins=/STACK:67108864"),
+        (Ok("windows"), _) => println!("cargo:rustc-link-arg-bins=-Wl,--stack,67108864"),
+        _ => {}
+    }
 }

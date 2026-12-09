@@ -8,6 +8,7 @@
 #[cfg(target_os = "linux")]
 mod desktop;
 mod game;
+mod graphics;
 mod lobby;
 mod report;
 mod signin;
@@ -29,6 +30,9 @@ pub struct Settings {
     /// all of a set's tags left out): `[maps] hide="UjAPI,changelog"`, a
     /// line a set. Kept here, not on the site's profile.
     pub hide: Vec<Vec<String>>,
+    /// The game's graphics (`graphics.rs`): `[graphics]`, a key a setting
+    /// not wc3-run's default.
+    pub graphics: Vec<(String, String)>,
 }
 
 /// The user's settings folder for wc3: `~/Library/Application Support/wc3`,
@@ -57,7 +61,8 @@ impl Settings {
             .section("maps")
             .map(|s| s.get("hide").filter_map(|i| i.fields.first()).filter_map(|f| bni_rs::string::unquote(f).ok()).map(|v| v.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).collect())
             .unwrap_or_default();
-        Settings { game: value("game", "folder").map(PathBuf::from), token: value("site", "token"), hide }
+        let graphics = graphics::SETTINGS.iter().filter_map(|g| value("graphics", g.key).map(|v| (g.key.to_string(), v))).collect();
+        Settings { game: value("game", "folder").map(PathBuf::from), token: value("site", "token"), hide, graphics }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -74,6 +79,12 @@ impl Settings {
             text += "\n[maps]\n";
             for set in &self.hide {
                 text += &format!("hide={}\n", bni_rs::string::quote(&set.join(",")));
+            }
+        }
+        if !self.graphics.is_empty() {
+            text += "\n[graphics]\n";
+            for (k, v) in &self.graphics {
+                text += &format!("{k}={}\n", bni_rs::string::quote(v));
             }
         }
         std::fs::write(file, text)
@@ -130,24 +141,34 @@ pub fn wc3_run() -> Option<PathBuf> {
     places.into_iter().map(|d| d.join(name)).find(|w| w.is_file())
 }
 
+/// The game's environment: `own` (the lobby's) and the graphics chosen
+/// on the Settings page.
+fn game_env(own: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
+    let mut env = own;
+    env.extend(graphics::env(&Settings::load().graphics));
+    env
+}
+
 /// The game started by wc3-run (its own process: the launcher stays).
 pub fn play(exe: &Path) -> Result<(), String> {
+    let env = game_env(Vec::new());
     if game::in_window() {
-        game::ask(exe.to_path_buf(), Vec::new());
+        game::ask(exe.to_path_buf(), env);
         return Ok(());
     }
     let run = wc3_run().ok_or_else(|| text::t(text::Key::NoWc3Run).to_string())?;
     let mut c = std::process::Command::new(run);
-    c.arg(exe).current_dir(exe.parent().unwrap_or(Path::new(".")));
-    report::spawn(c, exe, &[]).map(|_| ()).map_err(|e| e.to_string())
+    c.arg(exe).envs(env.iter().map(|(k, v)| (*k, v))).current_dir(exe.parent().unwrap_or(Path::new(".")));
+    report::spawn(c, exe, &env).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// The game started for the lobby, joining its game with no menu as
 /// `name` (wc3-run's `WC3RUN_JOIN`), its UDP 6112 at `udp` (two games on
 /// one machine apart), unless the one started before still runs.
 pub fn play_once(exe: &Path, name: &str, udp: u16) -> Result<(), String> {
+    let env = game_env(vec![("WC3RUN_JOIN", name.to_string()), ("WC3RUN_UDP_PORT", udp.to_string())]);
     if game::in_window() {
-        game::ask(exe.to_path_buf(), vec![("WC3RUN_JOIN", name.to_string()), ("WC3RUN_UDP_PORT", udp.to_string())]);
+        game::ask(exe.to_path_buf(), env);
         return Ok(());
     }
     static GAME: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = std::sync::Mutex::new(None);
@@ -156,7 +177,6 @@ pub fn play_once(exe: &Path, name: &str, udp: u16) -> Result<(), String> {
         return Ok(());
     }
     let run = wc3_run().ok_or_else(|| text::t(text::Key::NoWc3Run).to_string())?;
-    let env = [("WC3RUN_JOIN", name.to_string()), ("WC3RUN_UDP_PORT", udp.to_string())];
     let mut c = std::process::Command::new(run);
     c.arg(exe).envs(env.iter().map(|(k, v)| (*k, v))).current_dir(exe.parent().unwrap_or(Path::new(".")));
     *g = Some(report::spawn(c, exe, &env).map_err(|e| e.to_string())?);
@@ -216,6 +236,9 @@ pub fn status(game: Option<&Path>) -> (String, bool) {
 }
 
 fn main() {
+    // The game runs on the main thread (game.rs): its stack 64 MB (Linux:
+    // the limit raised, started again once; macOS and Windows: build.rs).
+    wc3_run::os::big_stack();
     // `wc3-launcher join <game> [--start]`: a site's game joined without
     // the window, as its Join does (`WARRAFT_TOKEN`; the game's folder the
     // settings', or `WC3_GAME`): the lobby printed as it changes, the game
@@ -297,7 +320,10 @@ mod tests {
         }
         let path = PathBuf::from(r#"C:\Games\Warcraft III "1.26a", ру"#);
         let hide = vec![vec!["UjAPI".to_string(), "changelog".to_string()], vec!["Карта".to_string()]];
-        Settings { game: Some(path.clone()), token: Some("t0k".into()), hide: hide.clone() }.save().unwrap();
+        let graphics = vec![("antialiasing".to_string(), "1".to_string()), ("shadows".to_string(), "0".to_string())];
+        Settings { game: Some(path.clone()), token: Some("t0k".into()), hide: hide.clone(), graphics: graphics.clone() }.save().unwrap();
+        assert_eq!(Settings::load().graphics, graphics);
+        assert_eq!(graphics::env(&Settings::load().graphics), vec![("WC3RUN_MSAA", "1".to_string()), ("WC3RUN_SHADOWS", "0".to_string())]);
         assert_eq!(Settings::load().token.as_deref(), Some("t0k"));
         assert_eq!(Settings::load().hide, hide);
         assert_eq!(Settings::load().game, Some(path));

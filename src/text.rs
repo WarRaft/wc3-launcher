@@ -87,6 +87,9 @@ pub enum Key {
     MenuLobby,
     MenuGame,
     MenuReports,
+    MenuSettings,
+    /// The Settings page's line under its title.
+    SettingsNote,
     /// `{why}`, `{path}`.
     GameStopped,
     ReportEnded,
@@ -131,7 +134,7 @@ fn system_language() -> String {
     ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default().to_lowercase()
 }
 
-fn russian() -> bool {
+pub fn russian() -> bool {
     static R: OnceLock<bool> = OnceLock::new();
     *R.get_or_init(|| ["ru", "uk", "be"].iter().any(|l| system_language().starts_with(l)))
 }
@@ -203,6 +206,8 @@ pub fn t(k: Key) -> &'static str {
         Key::MenuLobby => ("Lobby", "Лобби"),
         Key::MenuGame => ("Warcraft III", "Warcraft III"),
         Key::MenuReports => ("Reports", "Отчёты"),
+        Key::MenuSettings => ("Settings", "Настройки"),
+        Key::SettingsNote => ("The game's graphics: the game takes them when it starts.", "Графика игры: применяется при запуске игры."),
         Key::GameStopped => ("The game stopped ({why}). Its report is in Reports: {path}", "Игра остановилась ({why}). Отчёт в «Отчётах»: {path}"),
         Key::ReportEnded => ("ended", "завершилась"),
         Key::ReportStopped => ("stopped: {why}", "упала: {why}"),

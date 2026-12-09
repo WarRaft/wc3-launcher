@@ -27,6 +27,8 @@ thread_local! {
 static WINDOW: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
+/// The variables set for the game: not the launcher's when it starts again.
+static SET: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
 /// A game asked for: War3.exe, wc3-run's settings (`WC3RUN_JOIN` ...).
 pub struct Asked {
@@ -72,6 +74,7 @@ pub fn asked() -> Option<Asked> {
 /// starts again.
 pub fn run(a: Asked) -> ! {
     RUNNING.store(true, Ordering::Relaxed);
+    *SET.lock().unwrap() = a.env.iter().map(|(k, _)| *k).collect();
     for (k, v) in &a.env {
         // SAFETY: set on the main thread before the game reads them; the
         // launcher's other threads don't read the environment.
@@ -108,7 +111,10 @@ pub fn close() {
 fn restart() -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(std::env::args().next().unwrap_or_default()));
     let mut c = std::process::Command::new(&exe);
-    c.args(std::env::args().skip(1)).env_remove("WC3RUN_JOIN").env_remove("WC3RUN_UDP_PORT").env_remove("WC3_LAUNCHER_PLAY");
+    c.args(std::env::args().skip(1)).env_remove("WC3_LAUNCHER_PLAY");
+    for k in SET.lock().unwrap().iter() {
+        c.env_remove(k);
+    }
     #[cfg(unix)]
     let e = std::os::unix::process::CommandExt::exec(&mut c);
     // Windows: no exec; a new launcher, this one gone.

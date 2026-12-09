@@ -195,6 +195,15 @@ struct Ui {
 }
 
 impl Ui {
+    /// Graphics setting `at` chosen as `i`: kept.
+    fn graphics_chosen(&self, at: usize, i: usize) {
+        let mut s = self.settings.borrow_mut();
+        crate::graphics::choose(&mut s.graphics, at, i);
+        if let Err(e) = s.save() {
+            self.said.set_text(&e.to_string());
+        }
+    }
+
     fn show_page(&self, page: Page) {
         self.pages.set_visible_child_name(&format!("{page:?}"));
         if page == Page::Reports {
@@ -463,7 +472,8 @@ fn menu_row(page: Page) -> gtk::ListBoxRow {
     let icon = match page {
         Page::Games => "input-gaming-symbolic",
         Page::Lobby => "system-users-symbolic",
-        Page::Game => "emblem-system-symbolic",
+        Page::Game => "media-playback-start-symbolic",
+        Page::Settings => "emblem-system-symbolic",
         Page::Reports => "text-x-generic-symbolic",
     };
     let b = gtk::Box::builder().spacing(10).margin_top(7).margin_bottom(7).margin_start(8).build();
@@ -615,6 +625,37 @@ fn build(app: &gtk::Application) {
     game_page.append(&play_button);
     pages.add_named(&game_page, Some(&format!("{:?}", Page::Game)));
 
+    // Settings: the game's graphics (graphics.rs), a row each.
+    let settings_page = page_box();
+    settings_page.append(&heading(t(Key::MenuSettings)));
+    let note = gtk::Label::builder().label(t(Key::SettingsNote)).xalign(0.0).wrap(true).build();
+    note.add_css_class("dim-label");
+    settings_page.append(&note);
+    let graphics_grid = gtk::Grid::builder().row_spacing(10).column_spacing(16).margin_top(8).build();
+    let kept = Settings::load().graphics;
+    let mut switches = Vec::new();
+    let mut choices = Vec::new();
+    for (at, g) in crate::graphics::SETTINGS.iter().enumerate() {
+        let shown = crate::graphics::shown(&kept, at);
+        match g.kind {
+            crate::graphics::Kind::Switch => {
+                let c = gtk::CheckButton::builder().label(crate::graphics::words(g.title)).active(shown == 1).build();
+                graphics_grid.attach(&c, 0, at as i32, 2, 1);
+                switches.push((at, c));
+            }
+            crate::graphics::Kind::Choice(_) => {
+                graphics_grid.attach(&gtk::Label::builder().label(crate::graphics::words(g.title)).xalign(0.0).build(), 0, at as i32, 1, 1);
+                let d = drop_down(&g.choices().iter().map(|c| c.to_string()).collect::<Vec<_>>());
+                d.set_selected(shown as u32);
+                d.set_width_request(220);
+                graphics_grid.attach(&d, 1, at as i32, 1, 1);
+                choices.push((at, d));
+            }
+        }
+    }
+    settings_page.append(&graphics_grid);
+    pages.add_named(&settings_page, Some(&format!("{:?}", Page::Settings)));
+
     // Reports: each run of the game's (report.rs), its text, the folder.
     let reports_page = page_box();
     reports_page.append(&heading(t(Key::MenuReports)));
@@ -750,6 +791,18 @@ fn build(app: &gtk::Application) {
     }
     let u = ui.clone();
     hosted.connect_active_notify(move |_| u.search());
+    for (at, c) in switches {
+        let u = ui.clone();
+        c.connect_toggled(move |c| u.graphics_chosen(at, usize::from(c.is_active())));
+    }
+    for (at, d) in choices {
+        let u = ui.clone();
+        d.connect_selected_notify(move |d| {
+            if let Some(i) = chosen(d) {
+                u.graphics_chosen(at, i);
+            }
+        });
+    }
     let u = ui.clone();
     hide.connect_selected_notify(move |d| {
         if u.drawing.get() {

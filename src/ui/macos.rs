@@ -44,7 +44,8 @@ fn icon(page: Page) -> (&'static str, (f64, f64, f64)) {
     match page {
         Page::Games => ("gamecontroller.fill", (0.30, 0.55, 1.0)),
         Page::Lobby => ("person.3.fill", (1.0, 0.62, 0.15)),
-        Page::Game => ("gearshape.fill", (0.60, 0.60, 0.64)),
+        Page::Game => ("play.fill", (0.85, 0.30, 0.30)),
+        Page::Settings => ("gearshape.fill", (0.60, 0.60, 0.64)),
         Page::Reports => ("doc.text.fill", (0.35, 0.75, 0.45)),
     }
 }
@@ -324,6 +325,22 @@ define_class!(
         fn pick_page(&self, _: Option<&AnyObject>) {
             if let Ok(i) = usize::try_from(self.ivars().menu.get().unwrap().selectedRow()) {
                 self.show_page(i);
+            }
+        }
+
+        /// A graphics switch (its tag the setting's) turned on or off.
+        #[unsafe(method(graphicsSwitch:))]
+        fn graphics_switch(&self, sender: Option<&NSButton>) {
+            let Some(b) = sender else { return };
+            self.graphics_chosen(b.tag() as usize, usize::from(b.state() != 0));
+        }
+
+        /// A graphics choice (its tag the setting's) made.
+        #[unsafe(method(graphicsChoice:))]
+        fn graphics_choice(&self, sender: Option<&NSPopUpButton>) {
+            let Some(p) = sender else { return };
+            if let Ok(i) = usize::try_from(p.indexOfSelectedItem()) {
+                self.graphics_chosen(p.tag() as usize, i);
             }
         }
 
@@ -787,6 +804,41 @@ impl Launcher {
         let status = wrapping(&game_page, rect(24.0, H - 240.0, MID - 48.0, 50.0));
         let play = button(&game_page, Key::Play, sel!(play:), rect(18.0, H - 284.0, 130.0, 32.0));
 
+        // Settings: the game's graphics (graphics.rs), a row each.
+        let settings_page = page();
+        title(&settings_page, t(Key::MenuSettings));
+        let note = label(&settings_page, t(Key::SettingsNote), rect(24.0, H - 100.0, MID - 48.0, 20.0));
+        note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        {
+            let kept = self.ivars().settings.borrow().graphics.clone();
+            for (at, g) in crate::graphics::SETTINGS.iter().enumerate() {
+                let y = H - 146.0 - at as f64 * 34.0;
+                let shown = crate::graphics::shown(&kept, at);
+                match g.kind {
+                    crate::graphics::Kind::Switch => {
+                        // SAFETY: the target outlives the box.
+                        let b = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(crate::graphics::words(g.title)), Some(self), Some(sel!(graphicsSwitch:)), mtm) };
+                        b.setFrame(rect(24.0, y, MID - 48.0, 24.0));
+                        b.setTag(at as NSInteger);
+                        b.setState(shown as NSInteger);
+                        settings_page.addSubview(&b);
+                    }
+                    crate::graphics::Kind::Choice(_) => {
+                        label(&settings_page, crate::graphics::words(g.title), rect(24.0, y + 3.0, 220.0, 20.0));
+                        let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(250.0, y, 220.0, 26.0), false);
+                        fill(&p, &g.choices().iter().map(|c| c.to_string()).collect::<Vec<_>>(), Some(shown), mtm);
+                        p.setTag(at as NSInteger);
+                        // SAFETY: the target outlives the pop-up.
+                        unsafe {
+                            p.setTarget(Some(self));
+                            p.setAction(Some(sel!(graphicsChoice:)));
+                        }
+                        settings_page.addSubview(&p);
+                    }
+                }
+            }
+        }
+
         // Reports: each run of the game's (report.rs), its text, the folder.
         let reports_page = page();
         title(&reports_page, t(Key::MenuReports));
@@ -840,7 +892,7 @@ impl Launcher {
         window.makeKeyAndOrderFront(None);
         let iv = self.ivars();
         let _ = (iv.window.set(window), iv.user.set(user), iv.sign_in.set(sign_in), iv.menu.set(menu), iv.said.set(said));
-        *iv.pages.borrow_mut() = vec![games_page, lobby_page, game_page, reports_page];
+        *iv.pages.borrow_mut() = vec![games_page, lobby_page, game_page, settings_page, reports_page];
         let _ = (iv.report_table.set(report_table), iv.report_text.set(report_text));
         let _ = (iv.search.set(search), iv.filters.set(filters), iv.filter_row.set(filter_row), iv.players.set(players), iv.layout.set(layout), iv.hosted.set(hosted));
         let _ = (iv.hide.set(hide), iv.hidden_said.set(hidden_said));
@@ -872,6 +924,15 @@ impl Launcher {
         app.setMainMenu(Some(&menu_bar(mtm)));
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
+    }
+
+    /// Graphics setting `at` chosen as `i`: kept.
+    fn graphics_chosen(&self, at: usize, i: usize) {
+        let mut s = self.ivars().settings.borrow_mut();
+        crate::graphics::choose(&mut s.graphics, at, i);
+        if let Err(e) = s.save() {
+            self.ivars().said.get().unwrap().setStringValue(&NSString::from_str(&e.to_string()));
+        }
     }
 
     /// The menu's page `i` shown, chosen in the menu.

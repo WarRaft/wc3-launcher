@@ -97,6 +97,13 @@ Three columns as the system's Settings:
   - **Warcraft III** — the folder (Choose…: the system's folder dialog;
     says at once 1.26a by Game.dll's version 1.26.0.6401, another version
     — wc3-run runs 1.26a only — or not the game), Play (Enter).
+  - **Settings** — the game's graphics (`graphics.rs`: wc3-run's
+    `WC3RUN_MSAA`, `_ANISO`, `_SHARPEN`, `_SHADOWS`, `_SHADOW_STRENGTH`,
+    `_CONTACT`, `_SSAO`, `_REFLECTIONS`, `_PIXEL_LIGHTS`, `_A2C`): a
+    switch or a pop-up each, kept at once in `[graphics]` (a key only
+    where it isn't wc3-run's default), given to the game as its
+    environment when it starts (`game_env`; in-window: set before the
+    game, taken out again when the launcher starts again).
   - **Reports** — a report of each run of the game (`report.rs`), to
     send when it stops: `<settings folder>/logs/game-<UTC time>.txt`, the
     newest 20. At its top the launcher, the system (Linux: os-release,
@@ -118,6 +125,11 @@ Three columns as the system's Settings:
 - **Right: chat** — rooms: everyone's; the map's (the joined game's map,
   else the one chosen in Games); the joined game's players'. New lines of
   another room counted in its name.
+
+**The main thread's stack** is 64 MB, where the game runs: macOS and
+Windows by the program's header (build.rs), Linux by the limit raised and
+the launcher started again once (`wc3_run::os::big_stack`); 8 MB wasn't
+enough for a replay's deep frees.
 
 **In the game:** wc3-run in the launcher's process (`game.rs`), on the
 main thread, the window's events taken at the game's pumps; the window
@@ -195,6 +207,10 @@ new process). Play without a lobby shows the game at once. Each system:
 
   [maps]
   hide="UjAPI,changelog"
+
+  [graphics]
+  antialiasing="1"
+  shadows="0"
   ```
 - **Icon:** the site's raft (`icon/launcher.svg` = website-rs
   `public/icon.svg`); Windows resources `icon/launcher.ico` (16–256), the

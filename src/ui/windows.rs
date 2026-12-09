@@ -62,6 +62,8 @@ const SAY: usize = 118;
 const REPORTS: usize = 119;
 const SHOW_REPORT: usize = 120;
 const COPY_REPORT: usize = 121;
+/// The graphics settings' controls: `GRAPHICS + setting` (graphics.rs).
+const GRAPHICS: usize = 300;
 /// A slot's pop-ups: `SLOTS + row * 5 + (who, team, color, race, handicap)`.
 const SLOTS: usize = 200;
 const SLOT_WHAT: [&str; 5] = ["who", "team", "color", "race", "handicap"];
@@ -88,7 +90,9 @@ struct Ui {
     sign_in: HWND,
     menu: HWND,
     said: HWND,
-    pages: [HWND; 4],
+    pages: [HWND; 5],
+    /// The graphics settings' controls, a setting each.
+    graphics: Vec<HWND>,
     // Games.
     search: HWND,
     filters: HWND,
@@ -701,6 +705,21 @@ impl Ui {
                     set_text(self.status, &play(&exe).map_or_else(|e| e, |()| t(Key::Started).to_string()));
                 }
             }
+            (n, BN_CLICKED | CBN_SELCHANGE) if (GRAPHICS..GRAPHICS + crate::graphics::SETTINGS.len()).contains(&n) => {
+                let at = n - GRAPHICS;
+                let h = self.graphics[at];
+                let i = match crate::graphics::SETTINGS[at].kind {
+                    crate::graphics::Kind::Switch => usize::from(unsafe { SendMessageW(h, BM_GETCHECK, None, None) }.0 == 1),
+                    crate::graphics::Kind::Choice(_) => {
+                        let Some(i) = chosen(h) else { return };
+                        i
+                    }
+                };
+                crate::graphics::choose(&mut self.settings.graphics, at, i);
+                if let Err(e) = self.settings.save() {
+                    set_text(self.said, &e.to_string());
+                }
+            }
             (n, CBN_SELCHANGE) if (SLOTS..SLOTS + ROWS * 5).contains(&n) => {
                 let (row, what) = ((n - SLOTS) / 5, (n - SLOTS) % 5);
                 let Some(k) = chosen(self.rows[row].popups[what]) else { return };
@@ -1206,6 +1225,32 @@ pub fn run() {
         let status_label = child(game_page, st, "", 0, 0, (PAD, 166, wide, 40), scale, font);
         let play_button = child(game_page, bt, t(Key::Play), push, PLAY, (PAD, 212, 130, 30), scale, font);
 
+        // Settings: the game's graphics (graphics.rs), a row each.
+        let settings_page = page();
+        heading(settings_page, t(Key::MenuSettings));
+        child(settings_page, st, t(Key::SettingsNote), 0, 0, (PAD, 64, wide, 20), scale, font);
+        let kept = Settings::load().graphics;
+        let mut graphics = Vec::new();
+        for (at, g) in crate::graphics::SETTINGS.iter().enumerate() {
+            let y = 100 + at as i32 * 34;
+            let shown_now = crate::graphics::shown(&kept, at);
+            let words = crate::graphics::words(g.title);
+            let h = match g.kind {
+                crate::graphics::Kind::Switch => {
+                    let c = child(settings_page, bt, words, BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, GRAPHICS + at, (PAD, y, wide, 26), scale, font);
+                    SendMessageW(c, BM_SETCHECK, Some(WPARAM(shown_now)), None);
+                    c
+                }
+                crate::graphics::Kind::Choice(_) => {
+                    child(settings_page, st, words, 0, 0, (PAD, y + 4, 220, 20), scale, font);
+                    let c = child(settings_page, cb, "", list, GRAPHICS + at, (PAD + 230, y, 220, 300), scale, font);
+                    items(c, &g.choices().iter().map(|c| c.to_string()).collect::<Vec<_>>(), Some(shown_now));
+                    c
+                }
+            };
+            graphics.push(h);
+        }
+
         // Reports: each run of the game's (report.rs), its text, the file.
         let reports_page = page();
         heading(reports_page, t(Key::MenuReports));
@@ -1235,7 +1280,8 @@ pub fn run() {
             sign_in,
             menu,
             said,
-            pages: [games_page, lobby_page, game_page, reports_page],
+            pages: [games_page, lobby_page, game_page, settings_page, reports_page],
+            graphics,
             search,
             filters,
             filter_row: vec![players_label, players, layout_label, layout, hide, hidden_said],
