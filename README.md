@@ -36,6 +36,8 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   (Windows: instead of the system's).
 - **Related:** website-rs (site, `/api/ws`, `/api/play`, `/api/maps`),
   wc3-host (the bot in the site), wc3-run (the game).
+- **Planned:** a map's `assets.bni` as a layer of the game's files (the
+  asset store: website-rs README "Asset store").
 
 ## Rules
 
