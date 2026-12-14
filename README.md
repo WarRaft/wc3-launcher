@@ -216,7 +216,10 @@ new process). Play without a lobby shows the game at once. Each system:
   ```
 - **Icon:** the site's raft (`icon/launcher.svg` = website-rs
   `public/icon.svg`); Windows resources `icon/launcher.ico` (16–256), the
-  .app's `.icns` by `bundle.sh`, Linux the user's icon theme.
+  .app's `icon/launcher.icns` (16–1024), Linux the user's icon theme. The
+  SVG changed: `icon/icns.sh` (`rsvg-convert`, `iconutil`; never in CI:
+  Homebrew has no bottles for Intel Macs any more, librsvg there builds
+  LLVM for hours).
 - **Linux desktop entries** (written at start when no package put them,
   where they differ, in `~/.local/share/applications`):
   `org.warraft.Launcher.desktop`, the icon (`icons/hicolor/scalable/apps`),
@@ -225,8 +228,8 @@ new process). Play without a lobby shows the game at once. Each system:
   an earlier run wrote. Run as an AppImage, `Exec` is the AppImage's file
   (`$APPIMAGE`), not the mount it runs from.
 - **.app** (`bundle.sh`): `target/release/Warcraft III.app` — launcher and
-  wc3-run (`$WC3_RUN`, else `../wc3-run/target/release/wc3-run`), icon
-  (`rsvg-convert`, `iconutil`), `Info.plist` (`org.warraft.Launcher`,
+  wc3-run (`$WC3_RUN`, else `../wc3-run/target/release/wc3-run`), icon,
+  `Info.plist` (`org.warraft.Launcher`,
   `Cargo.toml`'s version), ad hoc signed.
 - **Windows installer** (`installer.sh`, NSIS `makensis` +
   `x86_64-pc-windows-gnu`, any system): `target/wc3-launcher-setup.exe`

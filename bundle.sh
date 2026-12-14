@@ -16,15 +16,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/wc3-launcher "$run" "$app/Contents/MacOS/"
 
-# The icon: the site's raft at the sizes an .icns holds.
-set=$(mktemp -d)/launcher.iconset
-mkdir "$set"
-for s in 16 32 128 256 512; do
-    rsvg-convert -w $s -h $s icon/launcher.svg -o "$set/icon_${s}x${s}.png"
-    rsvg-convert -w $((s * 2)) -h $((s * 2)) icon/launcher.svg -o "$set/icon_${s}x${s}@2x.png"
-done
-iconutil -c icns "$set" -o "$app/Contents/Resources/launcher.icns"
-rm -r "$(dirname "$set")"
+cp icon/launcher.icns "$app/Contents/Resources/launcher.icns"
 
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
