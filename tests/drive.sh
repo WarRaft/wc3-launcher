@@ -24,6 +24,8 @@ start)
 stop)
     # (The launcher starts itself again in the same process.)
     kill "$(cat "$at/pid")" 2> /dev/null || true
+    # (Gone before another starts: GTK gives its window to the one running.)
+    while kill -0 "$(cat "$at/pid")" 2> /dev/null; do sleep 0.2; done
     rm -f "$at/pid"
     ;;
 game)

@@ -95,7 +95,7 @@ impl Table {
     /// In a scrolled window with a frame.
     fn scrolled(&self) -> gtk::ScrolledWindow {
         let s = gtk::ScrolledWindow::builder().child(&self.view).vexpand(true).has_frame(true).build();
-        s.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        s.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
         s
     }
 }
@@ -488,16 +488,66 @@ fn heading(text: &str) -> gtk::Label {
     l
 }
 
+/// A screen's size in the window's pixels (a Full HD one scaled by 2 is 960
+/// by 540).
+fn screen_size(m: &gtk::gdk::Monitor) -> (i32, i32) {
+    let g = m.geometry();
+    let by = if whole_screens(&m.display()) { m.scale_factor().max(1) } else { 1 };
+    (g.width() / by, g.height() / by)
+}
+
+/// Whether the desktop gives its screens in their own pixels, scaled or not:
+/// GNOME on Wayland without fractional scaling does (its `layout-mode` 2).
+fn whole_screens(display: &gtk::gdk::Display) -> bool {
+    static WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let wayland = display.type_().name().contains("Wayland");
+    *WHOLE.get_or_init(|| {
+        use gtk::gio;
+        let ask = || {
+            let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()?;
+            let name = "org.gnome.Mutter.DisplayConfig";
+            let state = bus.call_sync(Some(name), "/org/gnome/Mutter/DisplayConfig", name, "GetCurrentState", None, None, gio::DBusCallFlags::NO_AUTO_START, 1000, gio::Cancellable::NONE).ok()?;
+            gtk::glib::VariantDict::new(Some(&state.try_child_value(3)?)).lookup::<u32>("layout-mode").ok()?
+        };
+        wayland && ask() == Some(2)
+    })
+}
+
+/// The side's and the chat's widths in a window `w` wide: theirs at W, less
+/// in a narrower one (the pages take the rest).
+fn column_widths(w: i32) -> (i32, i32) {
+    let k = (w as f64 / W as f64).min(1.0);
+    (((SIDE as f64 * k) as i32).max(170), ((CHAT as f64 * k) as i32).max(230))
+}
+
+/// A column that scrolls where the window is too small for it, so the
+/// window can be as small as the screen wants.
+fn scrolling(c: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    gtk::ScrolledWindow::builder().child(c).hscrollbar_policy(gtk::PolicyType::Automatic).vscrollbar_policy(gtk::PolicyType::Automatic).build()
+}
+
 fn page_box() -> gtk::Box {
     gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(20).margin_bottom(16).margin_start(24).margin_end(24).build()
 }
 
 fn build(app: &gtk::Application) {
-    let window = gtk::ApplicationWindow::builder().application(app).title(t(Key::Title)).default_width(W).default_height(H).build();
+    let window = gtk::ApplicationWindow::builder().application(app).title(t(Key::Title)).build();
+    // W by H, less where the screen is smaller: of several, what fits
+    // them all (which one it opens on isn't known).
+    let (mut w, mut h) = (W, H);
+    let monitors = gtk::prelude::WidgetExt::display(&window).monitors();
+    for m in (0..monitors.n_items()).filter_map(|i| monitors.item(i).and_downcast::<gtk::gdk::Monitor>()) {
+        let (mw, mh) = screen_size(&m);
+        if mw > 0 && mh > 0 {
+            (w, h) = (w.min(mw * 94 / 100), h.min(mh * 84 / 100));
+        }
+    }
+    window.set_default_size(w, h);
+    let (side_width, chat_width) = column_widths(w);
     let columns = gtk::Box::new(gtk::Orientation::Horizontal, 0);
 
     // The side: the user, Sign in (out), the menu, what was done last.
-    let side = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).width_request(SIDE).margin_top(20).margin_bottom(12).margin_start(12).margin_end(12).build();
+    let side = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).width_request(side_width).margin_top(20).margin_bottom(12).margin_start(12).margin_end(12).build();
     let user = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).margin_start(6).build();
     user.add_css_class("heading");
     let sign_in = gtk::Button::with_label(t(Key::SignIn));
@@ -513,7 +563,9 @@ fn build(app: &gtk::Application) {
     side.append(&sign_in);
     side.append(&menu);
     side.append(&said);
-    columns.append(&side);
+    let side_scroll = scrolling(&side);
+    side_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+    columns.append(&side_scroll);
     columns.append(&gtk::Separator::new(gtk::Orientation::Vertical));
 
     // The pages.
@@ -524,7 +576,7 @@ fn build(app: &gtk::Application) {
     let games_page = page_box();
     games_page.append(&heading(Page::Games.title()));
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let search = gtk::SearchEntry::builder().placeholder_text(t(Key::SearchMaps)).width_chars(26).build();
+    let search = gtk::SearchEntry::builder().placeholder_text(t(Key::SearchMaps)).width_chars(6).max_width_chars(26).hexpand(true).build();
     let filters = gtk::Button::with_label(t(Key::Filters));
     let hosted = gtk::Switch::builder().valign(gtk::Align::Center).build();
     bar.append(&search);
@@ -566,7 +618,7 @@ fn build(app: &gtk::Application) {
     buttons.append(&join);
     buttons.append(&host);
     games_page.append(&buttons);
-    pages.add_named(&games_page, Some(&format!("{:?}", Page::Games)));
+    pages.add_named(&scrolling(&games_page), Some(&format!("{:?}", Page::Games)));
 
     // Lobby: the joined game's name, its map (the countdown), a row a slot.
     let lobby_page = page_box();
@@ -608,7 +660,7 @@ fn build(app: &gtk::Application) {
     lobby_buttons.append(&leave);
     lobby_buttons.append(&start);
     lobby_page.append(&lobby_buttons);
-    pages.add_named(&lobby_page, Some(&format!("{:?}", Page::Lobby)));
+    pages.add_named(&scrolling(&lobby_page), Some(&format!("{:?}", Page::Lobby)));
 
     // Warcraft III: the folder, what's there, Play.
     let game_page = page_box();
@@ -623,7 +675,7 @@ fn build(app: &gtk::Application) {
     let play_button = gtk::Button::builder().label(t(Key::Play)).halign(gtk::Align::Start).width_request(130).build();
     play_button.add_css_class("suggested-action");
     game_page.append(&play_button);
-    pages.add_named(&game_page, Some(&format!("{:?}", Page::Game)));
+    pages.add_named(&scrolling(&game_page), Some(&format!("{:?}", Page::Game)));
 
     // Settings: the game's graphics (graphics.rs), a row each.
     let settings_page = page_box();
@@ -654,7 +706,7 @@ fn build(app: &gtk::Application) {
         }
     }
     settings_page.append(&graphics_grid);
-    pages.add_named(&settings_page, Some(&format!("{:?}", Page::Settings)));
+    pages.add_named(&scrolling(&settings_page), Some(&format!("{:?}", Page::Settings)));
 
     // Reports: each run of the game's (report.rs), its text, the folder.
     let reports_page = page_box();
@@ -669,12 +721,12 @@ fn build(app: &gtk::Application) {
     report_buttons.append(&open_folder);
     report_buttons.append(&copy_report);
     reports_page.append(&report_buttons);
-    pages.add_named(&reports_page, Some(&format!("{:?}", Page::Reports)));
+    pages.add_named(&scrolling(&reports_page), Some(&format!("{:?}", Page::Reports)));
     columns.append(&pages);
     columns.append(&gtk::Separator::new(gtk::Orientation::Vertical));
 
     // The chat: its room, its lines, a line to say.
-    let chat_column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).width_request(CHAT).margin_top(20).margin_bottom(16).margin_start(14).margin_end(14).build();
+    let chat_column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).width_request(chat_width).margin_top(20).margin_bottom(16).margin_start(14).margin_end(14).build();
     let chat_rooms = drop_down(&[t(Key::ChatGlobal).to_string()]);
     let chat_log = gtk::TextView::builder().editable(false).cursor_visible(false).wrap_mode(gtk::WrapMode::WordChar).left_margin(6).right_margin(6).top_margin(6).bottom_margin(6).build();
     let chat_scroll = gtk::ScrolledWindow::builder().child(&chat_log).vexpand(true).has_frame(true).build();
@@ -686,8 +738,33 @@ fn build(app: &gtk::Application) {
     chat_column.append(&chat_rooms);
     chat_column.append(&chat_scroll);
     chat_column.append(&line);
+    // (Its line's hexpand would be the column's too.)
+    chat_column.set_hexpand(false);
     columns.append(&chat_column);
     window.set_child(Some(&columns));
+    // The columns follow the window's width.
+    let (s, c) = (side.clone(), chat_column.clone());
+    let follow = move |w: i32| {
+        let (side, chat) = column_widths(w);
+        if s.width_request() != side || c.width_request() != chat {
+            s.set_width_request(side);
+            c.set_width_request(chat);
+        }
+    };
+    let follow = Rc::new(follow);
+    window.connect_realize(move |window| {
+        let Some(surface) = window.surface() else { return };
+        let (w, f) = (window.downgrade(), follow.clone());
+        surface.connect_layout(move |_, _, _| {
+            // After this layout: a width asked for in it would be lost.
+            let (w, f) = (w.clone(), f.clone());
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(w) = w.upgrade().filter(|w| w.width() > 0) {
+                    f(w.width());
+                }
+            });
+        });
+    });
 
     let settings = Settings::load();
     let lobby = Lobby::start(settings.token.clone());
@@ -1005,10 +1082,11 @@ fn start_game(ui: &Rc<Ui>, a: crate::game::Asked) {
     let Some(surface) = window.surface() else { return };
     let display = gtk::prelude::RootExt::display(window);
     let scale = surface.scale_factor().max(1) as f64;
-    let monitor = display.monitor_at_surface(&surface).map(|m| m.geometry());
-    let (mw, mh) = monitor.map(|g| (g.width(), g.height())).unwrap_or((1920, 1080));
+    let monitor = display.monitor_at_surface(&surface).map(|m| screen_size(&m));
+    let (mw, mh) = monitor.unwrap_or((1920, 1080));
     // Three quarters of the screen's height, the chat beside it within its width.
-    let h = (((mh as f64 * 0.75).min((mw as f64 * 0.95 - (CHAT + 28) as f64) * 0.75) / 8.0).floor() * 8.0) as i32;
+    let (_, chat) = column_widths(mw);
+    let h = (((mh as f64 * 0.75).min((mw as f64 * 0.95 - (chat + 28) as f64) * 0.75) / 8.0).floor() * 8.0) as i32;
     let w = (h as f64 * 4.0 / 3.0).round() as i32;
     let mut child = ui.columns.first_child();
     while let Some(c) = child {
@@ -1022,7 +1100,8 @@ fn start_game(ui: &Rc<Ui>, a: crate::game::Asked) {
     ui.columns.prepend(&area);
     ui.chat_column.set_hexpand(true);
     window.set_resizable(false);
-    window.set_default_size(w + CHAT + 28, h);
+    window.set_default_size(w + chat + 28, h);
+    ui.chat_column.set_width_request(chat);
     input(&area);
     window.connect_is_active_notify(|w| wc3_run::win::host::embed_focused(w.is_active()));
     *ui.game_area.borrow_mut() = Some(area.clone());

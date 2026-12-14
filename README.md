@@ -281,6 +281,14 @@ it listens on 127.0.0.1; `wc3-launcher drive <command>` sends one.
   the game's folder (the launcher 0.0.11 loaded it and stopped at
   `EncodePointer`); on Linux (GTK 4.6.9, Wayland, and the AppImage) the folder
   dialog (issue 1: it was let go as it was shown).
+- The GTK window on a small or scaled screen: W by H less where the screen
+  has no room (`screen_size`: GNOME without fractional scaling gives a
+  scaled screen's whole pixels, its `layout-mode` asked), the pages and the
+  side scroll, the columns narrow with the window, the game's size by the
+  same room. Seen at 1920x1080 scaled by 2 (960x540): a GNOME in a window,
+  `MUTTER_DEBUG_DUMMY_MODE_SPECS=1920x1080 MUTTER_DEBUG_DUMMY_MONITOR_SCALES=2
+  dbus-run-session gnome-shell --nested --wayland --no-x11 --wayland-display
+  small`, the launcher with its `WAYLAND_DISPLAY` and session bus.
 - The game in the window (2026-12-07, `WC3_LAUNCHER_PLAY=1`): Linux VM
   (Ubuntu 22.04 ARM64, GNOME 42) on Wayland and on X11 (`GDK_BACKEND=x11`:
   a click opened Single Player, Escape went back, by xdotool; the window's
