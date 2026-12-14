@@ -325,6 +325,7 @@ dependencies = [
  "image",
  "jpeg-decoder",
  "num_enum",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -4363,6 +4364,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "w3e-rs"
+version = "0.1.0"
+dependencies = [
+ "bni-rs",
+ "parser-rs",
+]
+
+[[package]]
 name = "w3g-rs"
 version = "0.1.0"
 dependencies = [
@@ -4616,6 +4625,7 @@ dependencies = [
  "slk-rs",
  "w3abdhqtu-rs",
  "w3c-rs",
+ "w3e-rs",
  "w3i-rs",
  "w3r-rs",
  "w3s-rs",
@@ -4625,7 +4635,7 @@ dependencies = [
 
 [[package]]
 name = "wc3-launcher"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "base64 0.22.1",
  "bni-rs",
