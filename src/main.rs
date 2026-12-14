@@ -102,7 +102,7 @@ pub enum Game {
     NotTheGame,
     /// The game, a version wc3-run doesn't run (Game.dll's file version).
     Other([u16; 4]),
-    /// 1.26a: Game.dll's file version, War3.exe.
+    /// 1.26a: Game.dll's file version, the folder.
     Ready([u16; 4], PathBuf),
 }
 
@@ -125,10 +125,9 @@ fn file_version(file: &Path) -> Option<[u16; 4]> {
 /// The game in `folder`, as wc3-run sees it.
 pub fn check(folder: &Path) -> Game {
     let Some(version) = file_in(folder, "Game.dll").and_then(|d| file_version(&d)) else { return Game::NotTheGame };
-    match file_in(folder, "War3.exe") {
-        Some(exe) if version[..2] == [1, 26] => Game::Ready(version, exe),
-        _ => Game::Other(version),
-    }
+    // Game.dll and Storm.dll are all of the game's programs wc3-run runs
+    // (War3.exe, ijl15.dll, mss32.dll: ours).
+    if version[..2] == [1, 26] { Game::Ready(version, folder.to_path_buf()) } else { Game::Other(version) }
 }
 
 /// wc3-run: `WC3_RUN`, beside the launcher (they ship together), on
@@ -154,25 +153,25 @@ fn game_env(own: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
 }
 
 /// The game started by wc3-run (its own process: the launcher stays).
-pub fn play(exe: &Path) -> Result<(), String> {
+pub fn play(folder: &Path) -> Result<(), String> {
     let env = game_env(Vec::new());
     if game::in_window() {
-        game::ask(exe.to_path_buf(), env);
+        game::ask(folder.to_path_buf(), env);
         return Ok(());
     }
     let run = wc3_run().ok_or_else(|| text::t(text::Key::NoWc3Run).to_string())?;
     let mut c = std::process::Command::new(run);
-    c.arg(exe).envs(env.iter().map(|(k, v)| (*k, v))).current_dir(exe.parent().unwrap_or(Path::new(".")));
-    report::spawn(c, exe, &env).map(|_| ()).map_err(|e| e.to_string())
+    c.arg(folder).envs(env.iter().map(|(k, v)| (*k, v))).current_dir(folder);
+    report::spawn(c, folder, &env).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// The game started for the lobby, joining its game with no menu as
 /// `name` (wc3-run's `WC3RUN_JOIN`), its UDP 6112 at `udp` (two games on
 /// one machine apart), unless the one started before still runs.
-pub fn play_once(exe: &Path, name: &str, udp: u16) -> Result<(), String> {
+pub fn play_once(folder: &Path, name: &str, udp: u16) -> Result<(), String> {
     let env = game_env(vec![("WC3RUN_JOIN", name.to_string()), ("WC3RUN_UDP_PORT", udp.to_string())]);
     if game::in_window() {
-        game::ask(exe.to_path_buf(), env);
+        game::ask(folder.to_path_buf(), env);
         return Ok(());
     }
     static GAME: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = std::sync::Mutex::new(None);
@@ -182,8 +181,8 @@ pub fn play_once(exe: &Path, name: &str, udp: u16) -> Result<(), String> {
     }
     let run = wc3_run().ok_or_else(|| text::t(text::Key::NoWc3Run).to_string())?;
     let mut c = std::process::Command::new(run);
-    c.arg(exe).envs(env.iter().map(|(k, v)| (*k, v))).current_dir(exe.parent().unwrap_or(Path::new(".")));
-    *g = Some(report::spawn(c, exe, &env).map_err(|e| e.to_string())?);
+    c.arg(folder).envs(env.iter().map(|(k, v)| (*k, v))).current_dir(folder);
+    *g = Some(report::spawn(c, folder, &env).map_err(|e| e.to_string())?);
     Ok(())
 }
 
@@ -194,7 +193,7 @@ pub fn lobby_game() -> (Option<PathBuf>, impl FnOnce(&str, u16) -> Result<(), St
     let game = std::env::var_os("WC3_GAME").map(PathBuf::from).or(Settings::load().game);
     let dir = game.clone().filter(|g| matches!(check(g), Game::Ready(..)));
     (dir, move |name: &str, udp: u16| match game.as_deref().map(check) {
-        Some(Game::Ready(_, exe)) => play_once(&exe, name, udp),
+        Some(Game::Ready(_, folder)) => play_once(&folder, name, udp),
         _ => Err(text::t(text::Key::ChooseFolder).to_string()),
     })
 }

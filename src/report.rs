@@ -81,9 +81,9 @@ fn system() -> String {
     s
 }
 
-/// A new report of a run of `exe` with `env`, its facts written: its path
+/// A new report of a run of the game in `game` with `env`, its facts written: its path
 /// and file.
-fn new(exe: &Path, env: &[(&str, String)], in_process: bool) -> Option<(PathBuf, File)> {
+fn new(game: &Path, env: &[(&str, String)], in_process: bool) -> Option<(PathBuf, File)> {
     let dir = folder()?;
     std::fs::create_dir_all(&dir).ok()?;
     let old = reports(&dir);
@@ -92,10 +92,9 @@ fn new(exe: &Path, env: &[(&str, String)], in_process: bool) -> Option<(PathBuf,
     }
     let path = dir.join(format!("game-{}.txt", stamp()));
     let mut f = File::create(&path).ok()?;
-    let game = exe.parent().unwrap_or(Path::new("."));
     let version = crate::file_in(game, "Game.dll").and_then(|d| crate::file_version(&d)).map_or("none".into(), |v| format!("{}.{}.{}.{}", v[0], v[1], v[2], v[3]));
     let _ = writeln!(f, "wc3-launcher {} on {}", env!("CARGO_PKG_VERSION"), system());
-    let _ = writeln!(f, "the game: {} (Game.dll {version})", exe.display());
+    let _ = writeln!(f, "the game: {} (Game.dll {version})", game.display());
     if in_process {
         let _ = writeln!(f, "{IN_PROCESS}");
     } else {
@@ -135,12 +134,12 @@ fn why(status: std::process::ExitStatus) -> String {
     }
 }
 
-/// `cmd` (wc3-run with the game `exe`, `env` its settings) started, its
+/// `cmd` (wc3-run with the game's folder `game`, `env` its settings) started, its
 /// output in a report and on the launcher's stderr, its end written there:
 /// a stop not by the game's own leave kept for the window ([`stopped`]).
 /// What it gives: whether it still runs.
-pub fn spawn(mut cmd: std::process::Command, exe: &Path, env: &[(&str, String)]) -> std::io::Result<Arc<AtomicBool>> {
-    let report = new(exe, env, false);
+pub fn spawn(mut cmd: std::process::Command, game: &Path, env: &[(&str, String)]) -> std::io::Result<Arc<AtomicBool>> {
+    let report = new(game, env, false);
     cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn()?;
     let running = Arc::new(AtomicBool::new(true));
@@ -189,8 +188,8 @@ pub fn spawn(mut cmd: std::process::Command, exe: &Path, env: &[(&str, String)])
 /// The game about to run in the launcher's process: the process's stdout
 /// and stderr (wc3-run's log, its crash report) into a new report; on a
 /// terminal, the report's path said there first.
-pub fn in_process(exe: &Path, env: &[(&str, String)]) {
-    let Some((path, f)) = new(exe, env, true) else { return };
+pub fn in_process(game: &Path, env: &[(&str, String)]) {
+    let Some((path, f)) = new(game, env, true) else { return };
     if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
         eprintln!("wc3-launcher: the game's output: {}", path.display());
     }
@@ -347,7 +346,7 @@ mod tests {
         }
         let mut c = std::process::Command::new("sh");
         c.args(["-c", "echo out; echo err >&2; kill -SEGV $$"]);
-        let running = super::spawn(c, std::path::Path::new("/nowhere/War3.exe"), &[("WC3RUN_JOIN", "me".into())]).unwrap();
+        let running = super::spawn(c, std::path::Path::new("/nowhere"), &[("WC3RUN_JOIN", "me".into())]).unwrap();
         while running.load(std::sync::atomic::Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

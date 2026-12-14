@@ -256,8 +256,8 @@ define_class!(
         #[unsafe(method(play:))]
         fn play(&self, _: Option<&AnyObject>) {
             let game = self.ivars().settings.borrow().game.clone();
-            let Some(crate::Game::Ready(_, exe)) = game.as_deref().map(check) else { return };
-            let said = match play(&exe) {
+            let Some(crate::Game::Ready(_, folder)) = game.as_deref().map(check) else { return };
+            let said = match play(&folder) {
                 Ok(()) => t(Key::Started).to_string(),
                 Err(e) => e,
             };

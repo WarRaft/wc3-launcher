@@ -1037,8 +1037,8 @@ fn build(app: &gtk::Application) {
     let u = ui.clone();
     play_button.connect_clicked(move |_| {
         let game = u.settings.borrow().game.clone();
-        if let Some(crate::Game::Ready(_, exe)) = game.as_deref().map(check) {
-            u.status.set_text(&play(&exe).map_or_else(|e| e, |()| t(Key::Started).to_string()));
+        if let Some(crate::Game::Ready(_, folder)) = game.as_deref().map(check) {
+            u.status.set_text(&play(&folder).map_or_else(|e| e, |()| t(Key::Started).to_string()));
         }
     });
 

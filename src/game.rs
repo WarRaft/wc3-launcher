@@ -30,9 +30,9 @@ static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
 /// The variables set for the game: not the launcher's when it starts again.
 static SET: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
-/// A game asked for: War3.exe, wc3-run's settings (`WC3RUN_JOIN` ...).
+/// A game asked for: its folder, wc3-run's settings (`WC3RUN_JOIN` ...).
 pub struct Asked {
-    pub exe: PathBuf,
+    pub folder: PathBuf,
     pub env: Vec<(&'static str, String)>,
 }
 
@@ -59,9 +59,9 @@ pub fn running() -> bool {
 }
 
 /// The game asked for (any thread): the window's timer starts it.
-pub fn ask(exe: PathBuf, env: Vec<(&'static str, String)>) {
+pub fn ask(folder: PathBuf, env: Vec<(&'static str, String)>) {
     if !running() {
-        *ASKED.lock().unwrap() = Some(Asked { exe, env });
+        *ASKED.lock().unwrap() = Some(Asked { folder, env });
     }
 }
 
@@ -80,10 +80,8 @@ pub fn run(a: Asked) -> ! {
         // launcher's other threads don't read the environment.
         unsafe { std::env::set_var(k, v) };
     }
-    if let Some(dir) = a.exe.parent() {
-        let _ = std::env::set_current_dir(dir);
-    }
-    crate::report::in_process(&a.exe, &a.env);
+    let _ = std::env::set_current_dir(&a.folder);
+    crate::report::in_process(&a.folder, &a.env);
     wc3_run::win::on_exit(|code| {
         log::info!("the game left ({code}): the launcher again");
         crate::report::in_process_ended(code);
@@ -91,7 +89,7 @@ pub fn run(a: Asked) -> ! {
     });
     match CPU.with_borrow_mut(|c| c.take()) {
         Some(mut cpu) => {
-            if let Err(e) = wc3_run::play(&mut cpu, &a.exe, &[]) {
+            if let Err(e) = wc3_run::play(&mut cpu, &a.folder, &[]) {
                 eprintln!("wc3-launcher: the game: {e}");
             }
         }

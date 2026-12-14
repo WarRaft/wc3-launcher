@@ -716,8 +716,8 @@ impl Ui {
                 }
             }
             (PLAY, BN_CLICKED) => {
-                if let Some(crate::Game::Ready(_, exe)) = self.settings.game.as_deref().map(check) {
-                    set_text(self.status, &play(&exe).map_or_else(|e| e, |()| t(Key::Started).to_string()));
+                if let Some(crate::Game::Ready(_, folder)) = self.settings.game.as_deref().map(check) {
+                    set_text(self.status, &play(&folder).map_or_else(|e| e, |()| t(Key::Started).to_string()));
                 }
             }
             (n, BN_CLICKED | CBN_SELCHANGE) if (GRAPHICS..GRAPHICS + crate::graphics::SETTINGS.len()).contains(&n) => {
