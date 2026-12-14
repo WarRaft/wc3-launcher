@@ -59,15 +59,19 @@ END
 out="$PWD/target/wc3-launcher-$version-$arch.AppImage"
 rm -f "$out"
 # No FUSE needed to run the tools (CI's containers have none).
+export APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$arch"
 (
     cd "$work"
-    PATH="$tools:$PATH" APPIMAGE_EXTRACT_AND_RUN=1 DEPLOY_GTK_VERSION=4 \
-        LDAI_OUTPUT="$out" ARCH="$arch" \
+    PATH="$tools:$PATH" DEPLOY_GTK_VERSION=4 \
         "$tools/linuxdeploy-$arch.AppImage" --appdir "$app" \
         --executable "$app/usr/bin/wc3-launcher" --executable "$app/usr/bin/wc3-run" \
         --desktop-file "$app/usr/share/applications/org.warraft.Launcher.desktop" \
         --icon-file "$app/usr/share/icons/hicolor/scalable/apps/org.warraft.Launcher.svg" \
-        --plugin gtk --output appimage >/dev/null
+        --plugin gtk >/dev/null
+    # GTK's printers: the launcher prints nothing, and their modules load the
+    # system's libcolord, made for a newer GLib than the one carried.
+    find "$app" -type d -name printbackends -prune -exec rm -r {} +
+    PATH="$tools:$PATH" LDAI_OUTPUT="$out" "$tools/linuxdeploy-plugin-appimage" --appdir "$app" >/dev/null
 )
 rm -r "$work"
 echo "$out"

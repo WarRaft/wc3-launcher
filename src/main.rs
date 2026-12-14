@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "linux")]
 mod desktop;
+mod drive;
 mod game;
 mod graphics;
 mod lobby;
@@ -37,9 +38,12 @@ pub struct Settings {
 
 /// The user's settings folder for wc3: `~/Library/Application Support/wc3`,
 /// `%APPDATA%\wc3`, `$XDG_CONFIG_HOME/wc3` (`~/.config/wc3`).
+/// `WC3_LAUNCHER_SETTINGS`: another (tests: not the user's own).
 pub fn settings_folder() -> Option<PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if cfg!(target_os = "macos") {
+    if let Some(f) = var("WC3_LAUNCHER_SETTINGS") {
+        Some(f)
+    } else if cfg!(target_os = "macos") {
         var("HOME").map(|h| h.join("Library/Application Support/wc3"))
     } else if cfg!(windows) {
         var("APPDATA").map(|a| a.join("wc3"))
@@ -230,7 +234,7 @@ pub fn status(game: Option<&Path>) -> (String, bool) {
         None => (text::t(Key::ChooseFolder).to_string(), false),
         Some(Game::NotTheGame) => (text::t(Key::NotTheGame).to_string(), false),
         Some(Game::Other(ver)) => (text::t(Key::OtherVersion).replace("{v}", &v(ver)), false),
-        Some(Game::Ready(ver, _)) if wc3_run().is_none() => (format!("{} {}", text::t(Key::Ready).replace("{v}", &v(ver)), text::t(Key::NoWc3Run)), false),
+        Some(Game::Ready(ver, _)) if !game::in_window() && wc3_run().is_none() => (format!("{} {}", text::t(Key::Ready).replace("{v}", &v(ver)), text::t(Key::NoWc3Run)), false),
         Some(Game::Ready(ver, _)) => (text::t(Key::Ready).replace("{v}", &v(ver)), true),
     }
 }
@@ -260,6 +264,10 @@ fn main() {
             Err(e) => eprintln!("{e}"),
         }
         return;
+    }
+    // `wc3-launcher drive ...`: a command to one started for tests.
+    if args.get(1).map(String::as_str) == Some("drive") {
+        std::process::exit(drive::client(&args[2..]));
     }
     if args.get(1).map(String::as_str) == Some("join") {
         let Some(token) = std::env::var("WARRAFT_TOKEN").ok().filter(|t| !t.is_empty()) else {
@@ -297,6 +305,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     desktop::install();
     game::prepare();
+    drive::start();
     ui::run();
 }
 

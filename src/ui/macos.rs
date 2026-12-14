@@ -284,6 +284,7 @@ define_class!(
             }
             // The chat beside the game drawn while it runs too.
             self.draw_lobby();
+            crate::drive::step(self);
         }
 
         /// The game in the window, the chat beside it: the game's view
@@ -922,8 +923,10 @@ impl Launcher {
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         app.setMainMenu(Some(&menu_bar(mtm)));
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
+        if !crate::drive::driven() {
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+        }
     }
 
     /// Graphics setting `at` chosen as `i`: kept.
@@ -1278,4 +1281,134 @@ pub fn run() {
     let launcher = Launcher::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*launcher)));
     app.run();
+}
+
+impl Launcher {
+    /// The window's controls seen (`drive.rs`), from its top.
+    fn walk(&self) -> Vec<Retained<NSView>> {
+        fn into(v: &NSView, out: &mut Vec<Retained<NSView>>) {
+            for c in v.subviews().iter().filter(|c| !c.isHidden()) {
+                // A control's own parts aren't controls (a list's rows are its).
+                if c.downcast_ref::<objc2_app_kit::NSControl>().is_some() || c.downcast_ref::<NSTextView>().is_some() {
+                    out.push(c.clone());
+                } else {
+                    into(&c, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(v) = self.ivars().window.get().and_then(|w| w.contentView()) {
+            into(&v, &mut out);
+        }
+        out
+    }
+
+    /// A control's action told its target, as a click on it does.
+    fn told(v: &NSView) {
+        if let Some(c) = v.downcast_ref::<objc2_app_kit::NSControl>() {
+            // SAFETY: the control's own action and target, on the main thread.
+            unsafe { c.sendAction_to(c.action(), c.target().as_deref()) };
+        }
+    }
+}
+
+impl crate::drive::Window for Launcher {
+    fn controls(&self) -> Vec<crate::drive::Control> {
+        use crate::drive::{Control, Kind};
+        let height = self.ivars().window.get().and_then(|w| w.contentView()).map_or(0.0, |v| v.frame().size.height);
+        self.walk()
+            .iter()
+            .map(|v| {
+                let r = v.convertRect_toView(v.bounds(), None);
+                let at = (r.origin.x as i32, (height - r.origin.y - r.size.height) as i32, r.size.width as i32, r.size.height as i32);
+                let on = v.downcast_ref::<objc2_app_kit::NSControl>().is_none_or(|c| c.isEnabled());
+                let mut c = Control { kind: Kind::Text, name: String::new(), value: String::new(), enabled: on, at, rows: Vec::new(), chosen: None };
+                if let Some(p) = v.downcast_ref::<NSPopUpButton>() {
+                    c.kind = Kind::Popup;
+                    c.rows = p.itemTitles().iter().map(|s| s.to_string()).collect();
+                    c.chosen = usize::try_from(p.indexOfSelectedItem()).ok();
+                    c.value = p.titleOfSelectedItem().map(|s| s.to_string()).unwrap_or_default();
+                } else if let Some(s) = v.downcast_ref::<NSSwitch>() {
+                    c.kind = Kind::Switch;
+                    c.value = if s.state() == 1 { "on" } else { "off" }.into();
+                } else if let Some(b) = v.downcast_ref::<NSButton>() {
+                    c.kind = Kind::Button;
+                    c.name = b.title().to_string();
+                } else if let Some(tv) = v.downcast_ref::<NSTableView>() {
+                    c.kind = Kind::List;
+                    c.chosen = usize::try_from(tv.selectedRow()).ok();
+                    let menu = self.ivars().menu.get().is_some_and(|m| std::ptr::eq(&**m, tv));
+                    c.rows = (0..tv.numberOfRows())
+                        .map(|r| {
+                            if menu {
+                                return PAGES.get(r as usize).map(|p| p.title().to_string()).unwrap_or_default();
+                            }
+                            tv.tableColumns().iter().filter_map(|col| self.cell_text(tv, &col, r)).collect::<Vec<_>>().join(" | ")
+                        })
+                        .collect();
+                } else if let Some(f) = v.downcast_ref::<NSTextField>() {
+                    let text = f.stringValue().to_string();
+                    if f.isEditable() {
+                        c.kind = Kind::Field;
+                        c.name = f.placeholderString().map(|s| s.to_string()).unwrap_or_default();
+                        c.value = text;
+                    } else {
+                        c.name = text;
+                    }
+                } else if let Some(t) = v.downcast_ref::<NSTextView>() {
+                    c.name = t.string().to_string();
+                }
+                c
+            })
+            .collect()
+    }
+
+    fn press(&self, i: usize) {
+        if let Some(b) = self.walk().get(i).and_then(|v| v.downcast_ref::<objc2_app_kit::NSControl>()) {
+            // SAFETY: the window's own control, on the main thread.
+            unsafe { b.performClick(None) };
+        }
+    }
+
+    fn choose(&self, i: usize, row: usize) {
+        let all = self.walk();
+        let Some(v) = all.get(i) else { return };
+        if let Some(p) = v.downcast_ref::<NSPopUpButton>() {
+            p.selectItemAtIndex(row as isize);
+        } else if let Some(t) = v.downcast_ref::<NSTableView>() {
+            select(t, Some(row));
+            t.scrollRowToVisible(row as isize);
+        }
+        Self::told(v);
+    }
+
+    fn enter(&self, i: usize, text: &str) {
+        let all = self.walk();
+        let Some(v) = all.get(i) else { return };
+        if let Some(f) = v.downcast_ref::<NSTextField>() {
+            f.setStringValue(&NSString::from_str(text));
+            Self::told(v);
+        }
+    }
+
+    fn shot(&self, file: &std::path::Path) -> Result<(), String> {
+        let v = self.ivars().window.get().and_then(|w| w.contentView()).ok_or("no window")?;
+        let rep = v.bitmapImageRepForCachingDisplayInRect(v.bounds()).ok_or("no picture")?;
+        v.cacheDisplayInRect_toBitmapImageRep(v.bounds(), &rep);
+        // SAFETY: no properties.
+        let png = unsafe { rep.representationUsingType_properties(objc2_app_kit::NSBitmapImageFileType::PNG, &objc2_foundation::NSDictionary::new()) }.ok_or("no PNG")?;
+        std::fs::write(file, png.to_vec()).map_err(|e| e.to_string())
+    }
+
+    fn close(&self) {
+        if let Some(w) = self.ivars().window.get() {
+            w.performClose(None);
+        }
+    }
+
+    fn others(&self) -> Vec<String> {
+        let mine = self.ivars().window.get();
+        let all = NSApplication::sharedApplication(self.mtm()).windows();
+        all.iter().filter(|w| w.isVisible() && mine.is_none_or(|m| !std::ptr::eq(&**w, &**m))).map(|w| w.title().to_string()).collect()
+    }
 }

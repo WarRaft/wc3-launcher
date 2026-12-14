@@ -913,7 +913,12 @@ fn build(app: &gtk::Application) {
         let dialog = gtk::FileChooserNative::new(Some(t(Key::Choose)), Some(&w), gtk::FileChooserAction::SelectFolder, None, None);
         dialog.set_modal(true);
         let u = u.clone();
+        // Kept till it's answered: GTK takes no reference of its own to one
+        // shown, and one let go is closed at once (GTK 4.6 without the
+        // portal: the AppImage's; issue 1).
+        let kept = RefCell::new(Some(dialog.clone()));
         dialog.connect_response(move |d, response| {
+            let _last = kept.take();
             if response == gtk::ResponseType::Accept
                 && let Some(folder) = d.file().and_then(|f| f.path())
             {
@@ -961,6 +966,7 @@ fn build(app: &gtk::Application) {
             start_game(&u, a);
         }
         u.draw();
+        crate::drive::step(&*u);
         gtk::glib::ControlFlow::Continue
     });
     // Closing while the game runs asks the game (in a game it asks first).
@@ -1215,4 +1221,139 @@ fn vk(code: u32) -> Option<u32> {
         111 => 0x2E,
         _ => return None,
     })
+}
+
+impl Ui {
+    /// The window's controls seen (`drive.rs`), from its top.
+    fn walk(&self) -> Vec<gtk::Widget> {
+        fn into(w: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                if c.is_mapped() {
+                    let one = c.is::<gtk::Button>() || c.is::<gtk::Switch>() || c.is::<gtk::Entry>() || c.is::<gtk::SearchEntry>() || c.is::<gtk::DropDown>() || c.is::<gtk::ListBox>() || c.is::<gtk::ColumnView>() || c.is::<gtk::Label>() || c.is::<gtk::TextView>();
+                    if one { out.push(c.clone()) } else { into(&c, out) }
+                }
+                child = c.next_sibling();
+            }
+        }
+        let mut out = Vec::new();
+        into(self.window.upcast_ref(), &mut out);
+        out
+    }
+
+    fn table(&self, v: &gtk::Widget) -> Option<&Table> {
+        [&self.maps, &self.games].into_iter().find(|t| t.view.upcast_ref::<gtk::Widget>() == v)
+    }
+}
+
+impl crate::drive::Window for Ui {
+    fn controls(&self) -> Vec<crate::drive::Control> {
+        use crate::drive::{Control, Kind};
+        fn label(w: &gtk::Widget) -> String {
+            if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                return l.text().to_string();
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                let s = label(&c);
+                if !s.is_empty() {
+                    return s;
+                }
+                child = c.next_sibling();
+            }
+            String::new()
+        }
+        self.walk()
+            .iter()
+            .map(|v| {
+                let (x, y) = v.translate_coordinates(&self.window, 0.0, 0.0).unwrap_or_default();
+                let mut c = Control { kind: Kind::Text, name: String::new(), value: String::new(), enabled: v.is_sensitive(), at: (x as i32, y as i32, v.width(), v.height()), rows: Vec::new(), chosen: None };
+                if let Some(s) = v.downcast_ref::<gtk::Switch>() {
+                    c.kind = Kind::Switch;
+                    c.value = if s.is_active() { "on" } else { "off" }.into();
+                } else if let Some(b) = v.downcast_ref::<gtk::Button>() {
+                    c.kind = Kind::Button;
+                    c.name = b.label().map(|s| s.to_string()).unwrap_or_else(|| label(v));
+                } else if let Some(e) = v.downcast_ref::<gtk::SearchEntry>() {
+                    c.kind = Kind::Field;
+                    c.name = e.property::<Option<String>>("placeholder-text").unwrap_or_default();
+                    c.value = e.text().to_string();
+                } else if let Some(e) = v.downcast_ref::<gtk::Entry>() {
+                    c.kind = Kind::Field;
+                    c.name = e.placeholder_text().map(|s| s.to_string()).unwrap_or_default();
+                    c.value = e.text().to_string();
+                } else if let Some(d) = v.downcast_ref::<gtk::DropDown>() {
+                    c.kind = Kind::Popup;
+                    c.rows = d.model().map(|m| (0..m.n_items()).filter_map(|i| m.item(i).and_downcast::<gtk::StringObject>().map(|s| s.string().to_string())).collect()).unwrap_or_default();
+                    c.chosen = chosen(d);
+                    c.value = c.chosen.and_then(|i| c.rows.get(i).cloned()).unwrap_or_default();
+                } else if let Some(t) = self.table(v) {
+                    c.kind = Kind::List;
+                    c.rows = t.cells.borrow().iter().map(|r| r.join(" | ")).collect();
+                    c.chosen = t.chosen();
+                } else if let Some(l) = v.downcast_ref::<gtk::ListBox>() {
+                    c.kind = Kind::List;
+                    c.rows = (0..).map_while(|i| l.row_at_index(i)).map(|r| label(r.upcast_ref())).collect();
+                    c.chosen = l.selected_row().and_then(|r| usize::try_from(r.index()).ok());
+                } else if let Some(t) = v.downcast_ref::<gtk::TextView>() {
+                    let b = t.buffer();
+                    c.name = b.text(&b.start_iter(), &b.end_iter(), false).to_string();
+                } else {
+                    c.name = label(v);
+                }
+                c
+            })
+            .collect()
+    }
+
+    fn press(&self, i: usize) {
+        let all = self.walk();
+        let Some(v) = all.get(i) else { return };
+        if let Some(s) = v.downcast_ref::<gtk::Switch>() {
+            s.set_active(!s.is_active());
+        } else if let Some(b) = v.downcast_ref::<gtk::Button>() {
+            b.emit_clicked();
+        }
+    }
+
+    fn choose(&self, i: usize, row: usize) {
+        let all = self.walk();
+        let Some(v) = all.get(i) else { return };
+        if let Some(d) = v.downcast_ref::<gtk::DropDown>() {
+            d.set_selected(row as u32);
+        } else if let Some(t) = self.table(v) {
+            t.choose(Some(row));
+        } else if let Some(l) = v.downcast_ref::<gtk::ListBox>() {
+            l.select_row(l.row_at_index(row as i32).as_ref());
+        }
+    }
+
+    fn enter(&self, i: usize, text: &str) {
+        let all = self.walk();
+        let Some(v) = all.get(i) else { return };
+        if let Some(e) = v.downcast_ref::<gtk::SearchEntry>() {
+            e.set_text(text);
+        } else if let Some(e) = v.downcast_ref::<gtk::Entry>() {
+            e.set_text(text);
+            e.emit_activate();
+        }
+    }
+
+    fn shot(&self, file: &std::path::Path) -> Result<(), String> {
+        let (w, h) = (self.window.width() as f64, self.window.height() as f64);
+        let s = gtk::Snapshot::new();
+        gtk::WidgetPaintable::new(Some(&self.window)).snapshot(&s, w, h);
+        let node = s.to_node().ok_or("nothing drawn")?;
+        let renderer = self.window.renderer().ok_or("no renderer")?;
+        renderer.render_texture(&node, None).save_to_png(file).map_err(|e| e.to_string())
+    }
+
+    fn close(&self) {
+        self.window.close();
+    }
+
+    fn others(&self) -> Vec<String> {
+        let mine = self.window.upcast_ref::<gtk::Widget>();
+        gtk::Window::list_toplevels().iter().filter(|w| *w != mine && w.is_visible()).filter_map(|w| w.downcast_ref::<gtk::Window>()).map(|w| w.title().unwrap_or_default().to_string()).collect()
+    }
 }

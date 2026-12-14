@@ -33,7 +33,9 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   `WC3_LAUNCHER_NO_UPDATE=1` (no updates), `WC3_LAUNCHER_PLAY=1` (Play
   pressed once at the start: the game in the window with no clicks, for
   tests), `WC3_LAUNCHER_THEME=dark|light`
-  (Windows: instead of the system's).
+  (Windows: instead of the system's), `WC3_LAUNCHER_SETTINGS=<folder>`
+  (the settings and logs there, not the user's), `WC3_LAUNCHER_DRIVE=<port>`
+  (driven by commands: Testing).
 - **Related:** website-rs (site, `/api/ws`, `/api/play`, `/api/maps`),
   wc3-host (the bot in the site), wc3-run (the game).
 - **Planned:** a map's `assets.bni` as a layer of the game's files (the
@@ -252,8 +254,33 @@ new process). Play without a lobby shows the game at once. Each system:
   loads them itself: a driver must match its system). Tools run without
   FUSE (`APPIMAGE_EXTRACT_AND_RUN`).
 
+## Testing
+
+`src/drive.rs`: the launcher driven by commands, on all three systems. No
+system's clicks (they need the window in front, the screen unlocked, the
+right to post events): the window's own controls are walked and told, on
+its timer, the game's running too. Started with `WC3_LAUNCHER_DRIVE=<port>`
+it listens on 127.0.0.1; `wc3-launcher drive <command>` sends one.
+
+- `tests/drive.sh start <game folder>`, then `tests/drive.sh list`,
+  `press Play`, `choose "Warcraft III"`, `type Search losttemple`,
+  `shot w.png`, `game click 0.83 0.23` (parts of the game's size),
+  `game key 1b`, `game shot g.png`, `wait Reports 10`, `close`, `stop`:
+  macOS and Linux (there with the desktop session's variables). Its own
+  settings in `target/drive`, nobody's token. The commands: `drive.rs`'s top.
+- `tests/drive-win.sh install`, `start 'C:\Games\WC3'`, the same commands:
+  the Windows VM from the Mac, in the signed-in user's session.
+- `list` ends with the launcher's other windows (`Window "Choose…"`): a
+  dialog opened or not. They're the system's, not driven; on macOS a modal
+  one stops the timer till it's closed.
+
 ## Tested
 
+- 2026-12-14, by `tests/drive*.sh`: the game started and left, Single Player
+  pressed in it, on macOS and Windows, with another program's msvcr80.dll in
+  the game's folder (the launcher 0.0.11 loaded it and stopped at
+  `EncodePointer`); on Linux (GTK 4.6.9, Wayland, and the AppImage) the folder
+  dialog (issue 1: it was let go as it was shown).
 - The game in the window (2026-12-07, `WC3_LAUNCHER_PLAY=1`): Linux VM
   (Ubuntu 22.04 ARM64, GNOME 42) on Wayland and on X11 (`GDK_BACKEND=x11`:
   a click opened Single Player, Escape went back, by xdotool; the window's

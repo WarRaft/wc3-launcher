@@ -848,6 +848,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             if let Some(a) = asked {
                 start_game(hwnd, a);
             }
+            crate::drive::step(&Driven(hwnd));
             LRESULT(0)
         }
         // Closing while the game runs asks the game (in a game it asks first).
@@ -1418,5 +1419,230 @@ fn game_focus(hwnd: HWND) {
         if child != hwnd && !child.is_invalid() {
             let _ = SetFocus(Some(child));
         }
+    }
+}
+
+/// The window as `drive.rs` sees it.
+struct Driven(HWND);
+
+impl Driven {
+    fn class(h: HWND) -> String {
+        let mut b = [0u16; 64];
+        let n = unsafe { GetClassNameW(h, &mut b) }.max(0) as usize;
+        String::from_utf16_lossy(&b[..n])
+    }
+
+    fn style(h: HWND) -> u32 {
+        unsafe { GetWindowLongW(h, GWL_STYLE) as u32 }
+    }
+
+    /// Its controls seen, page by page.
+    fn walk(&self) -> Vec<HWND> {
+        fn into(p: HWND, out: &mut Vec<HWND>) {
+            unsafe {
+                let mut c = GetWindow(p, GW_CHILD).unwrap_or_default();
+                while !c.is_invalid() {
+                    if IsWindowVisible(c).as_bool() {
+                        match Driven::class(c).as_str() {
+                            "Button" | "Edit" | "ComboBox" | "ListBox" | "SysListView32" | "Static" => out.push(c),
+                            _ => into(c, out),
+                        }
+                    }
+                    c = GetWindow(c, GW_HWNDNEXT).unwrap_or_default();
+                }
+            }
+        }
+        let mut out = Vec::new();
+        into(self.0, &mut out);
+        out
+    }
+
+    /// A list's rows by its messages: how many, a row's length, its text.
+    fn rows(h: HWND, count: u32, len: u32, get: u32) -> Vec<String> {
+        unsafe {
+            let n = SendMessageW(h, count, None, None).0.max(0) as usize;
+            (0..n)
+                .map(|i| {
+                    let l = SendMessageW(h, len, Some(WPARAM(i)), None).0.max(0) as usize;
+                    let mut b = vec![0u16; l + 1];
+                    SendMessageW(h, get, Some(WPARAM(i)), Some(LPARAM(b.as_mut_ptr() as isize)));
+                    String::from_utf16_lossy(&b[..l])
+                })
+                .collect()
+        }
+    }
+
+    fn table_rows(h: HWND) -> Vec<String> {
+        unsafe {
+            let n = SendMessageW(h, LVM_GETITEMCOUNT, None, None).0.max(0) as usize;
+            let header = HWND(SendMessageW(h, LVM_GETHEADER, None, None).0 as *mut _);
+            let cols = SendMessageW(header, HDM_GETITEMCOUNT, None, None).0.max(0);
+            (0..n)
+                .map(|r| {
+                    let cell = |c: isize| {
+                        let mut b = vec![0u16; 512];
+                        let item = LVITEMW { iSubItem: c as i32, pszText: PWSTR(b.as_mut_ptr()), cchTextMax: 512, ..Default::default() };
+                        let l = SendMessageW(h, LVM_GETITEMTEXTW, Some(WPARAM(r)), Some(LPARAM(&item as *const _ as isize))).0.max(0) as usize;
+                        String::from_utf16_lossy(&b[..l.min(512)])
+                    };
+                    (0..cols).map(cell).collect::<Vec<_>>().join(" | ")
+                })
+                .collect()
+        }
+    }
+
+    /// Its parent told of it, as after the user's hand.
+    fn told(h: HWND, code: u32) {
+        unsafe {
+            let id = GetDlgCtrlID(h) as usize & 0xFFFF;
+            SendMessageW(GetParent(h).unwrap_or_default(), WM_COMMAND, Some(WPARAM(id | (code as usize) << 16)), Some(LPARAM(h.0 as isize)));
+        }
+    }
+}
+
+impl crate::drive::Window for Driven {
+    fn controls(&self) -> Vec<crate::drive::Control> {
+        use crate::drive::{Control, Kind};
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::ScreenToClient;
+        self.walk()
+            .into_iter()
+            .map(|h| {
+                let mut r = RECT::default();
+                let mut p = POINT::default();
+                unsafe {
+                    let _ = GetWindowRect(h, &mut r);
+                    p = POINT { x: r.left + p.x, y: r.top + p.y };
+                    let _ = ScreenToClient(self.0, &mut p);
+                }
+                let on = Self::style(h) & WS_DISABLED.0 == 0;
+                let mut c = Control { kind: Kind::Text, name: String::new(), value: String::new(), enabled: on, at: (p.x, p.y, r.right - r.left, r.bottom - r.top), rows: Vec::new(), chosen: None };
+                let at = |msg: u32| usize::try_from(unsafe { SendMessageW(h, msg, None, None) }.0).ok();
+                match Self::class(h).as_str() {
+                    "Button" => {
+                        c.name = text(h);
+                        // BS_CHECKBOX, BS_AUTOCHECKBOX.
+                        if matches!(Self::style(h) & 0xF, 2 | 3) {
+                            c.kind = Kind::Switch;
+                            c.value = if at(BM_GETCHECK) == Some(1) { "on" } else { "off" }.into();
+                        } else {
+                            c.kind = Kind::Button;
+                        }
+                    }
+                    // ES_READONLY: a text.
+                    "Edit" if Self::style(h) & 0x800 == 0 => {
+                        c.kind = Kind::Field;
+                        c.value = text(h);
+                        let mut b = [0u16; 128];
+                        unsafe { SendMessageW(h, EM_GETCUEBANNER, Some(WPARAM(b.as_mut_ptr() as usize)), Some(LPARAM(128))) };
+                        c.name = String::from_utf16_lossy(&b[..b.iter().position(|x| *x == 0).unwrap_or(0)]);
+                    }
+                    "ComboBox" => {
+                        c.kind = Kind::Popup;
+                        c.rows = Self::rows(h, CB_GETCOUNT, CB_GETLBTEXTLEN, CB_GETLBTEXT);
+                        c.chosen = at(CB_GETCURSEL);
+                        c.value = c.chosen.and_then(|i| c.rows.get(i).cloned()).unwrap_or_default();
+                    }
+                    "ListBox" => {
+                        c.kind = Kind::List;
+                        c.rows = Self::rows(h, LB_GETCOUNT, LB_GETTEXTLEN, LB_GETTEXT).iter().map(|r| r.trim().to_string()).collect();
+                        c.chosen = at(LB_GETCURSEL);
+                    }
+                    "SysListView32" => {
+                        c.kind = Kind::List;
+                        c.rows = Self::table_rows(h);
+                        c.chosen = list_chosen(h);
+                    }
+                    _ => c.name = text(h),
+                }
+                c
+            })
+            .collect()
+    }
+
+    fn press(&self, i: usize) {
+        if let Some(&h) = self.walk().get(i) {
+            // (Not BM_CLICK: a window not in front may not take it.)
+            unsafe {
+                if matches!(Self::style(h) & 0xF, 2 | 3) {
+                    let was = SendMessageW(h, BM_GETCHECK, None, None).0 == 1;
+                    SendMessageW(h, BM_SETCHECK, Some(WPARAM(usize::from(!was))), None);
+                }
+            }
+            Self::told(h, BN_CLICKED);
+        }
+    }
+
+    fn choose(&self, i: usize, row: usize) {
+        let Some(&h) = self.walk().get(i) else { return };
+        match Self::class(h).as_str() {
+            "ComboBox" => {
+                unsafe { SendMessageW(h, CB_SETCURSEL, Some(WPARAM(row)), None) };
+                Self::told(h, CBN_SELCHANGE);
+            }
+            "ListBox" => {
+                unsafe { SendMessageW(h, LB_SETCURSEL, Some(WPARAM(row)), None) };
+                Self::told(h, LBN_SELCHANGE);
+            }
+            // It tells its parent itself (LVN_ITEMCHANGED).
+            _ => choose(h, Some(row)),
+        }
+    }
+
+    fn enter(&self, i: usize, s: &str) {
+        if let Some(&h) = self.walk().get(i) {
+            set_text(h, s);
+            if unsafe { GetDlgCtrlID(h) } as usize == CHAT_LINE {
+                with_ui(|ui| ui.say());
+            }
+        }
+    }
+
+    fn shot(&self, file: &std::path::Path) -> Result<(), String> {
+        use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, GetDC, GetDIBits, ReleaseDC, SelectObject};
+        use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+        unsafe {
+            let mut r = RECT::default();
+            GetClientRect(self.0, &mut r).map_err(|e| e.to_string())?;
+            let (w, h) = (r.right, r.bottom);
+            let screen = GetDC(None);
+            let dc = CreateCompatibleDC(Some(screen));
+            let bmp = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(dc, bmp.into());
+            // PW_CLIENTONLY | PW_RENDERFULLCONTENT: drawn whatever's over it.
+            let drawn = PrintWindow(self.0, dc, PRINT_WINDOW_FLAGS(3)).as_bool();
+            SelectObject(dc, old);
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            let mut info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+            let lines = GetDIBits(dc, bmp, 0, h as u32, Some(px.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS);
+            let _ = (DeleteObject(bmp.into()), DeleteDC(dc), ReleaseDC(None, screen));
+            if !drawn || lines == 0 {
+                return Err("not drawn".into());
+            }
+            wc3_run::win::host::write_bmp(file, w as u32, h as u32, &px, true);
+        }
+        Ok(())
+    }
+
+    fn close(&self) {
+        unsafe {
+            let _ = PostMessageW(Some(self.0), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    fn others(&self) -> Vec<String> {
+        unsafe extern "system" fn one(h: HWND, all: LPARAM) -> windows::core::BOOL {
+            // SAFETY: the list `others` gave, alive through the call.
+            let (mine, out) = unsafe { &mut *(all.0 as *mut (HWND, Vec<String>)) };
+            if h != *mine && unsafe { IsWindowVisible(h) }.as_bool() {
+                out.push(text(h));
+            }
+            true.into()
+        }
+        let mut all = (self.0, Vec::new());
+        unsafe {
+            let _ = EnumThreadWindows(windows::Win32::System::Threading::GetCurrentThreadId(), Some(one), LPARAM(&mut all as *mut _ as isize));
+        }
+        all.1
     }
 }
