@@ -26,7 +26,7 @@ use std::rc::Rc;
 
 /// The window's size, its columns' widths.
 const W: i32 = 1200;
-const H: i32 = 720;
+const H: i32 = 760;
 const SIDE: i32 = 230;
 const CHAT: i32 = 380;
 
@@ -147,6 +147,9 @@ struct Ui {
     sign_in: gtk::Button,
     menu: gtk::ListBox,
     said: gtk::Label,
+    /// The strip over the side and the pages: the version, its update.
+    version: gtk::Label,
+    update: gtk::Button,
     pages: gtk::Stack,
     // Games.
     search: gtk::SearchEntry,
@@ -282,7 +285,13 @@ impl Ui {
         self.draw_map(&v);
         self.draw_room(v.room.as_ref());
         self.draw_chat(&v);
-        self.said.set_text(&common::said(&v));
+        self.said.set_text(&v.said);
+        let text = v.update.text();
+        self.version.set_text(&text);
+        self.version.set_tooltip_text(Some(&text));
+        let (title, can) = v.update.button();
+        self.update.set_label(title);
+        self.update.set_sensitive(can);
         self.drawing.set(was);
     }
 
@@ -565,8 +574,19 @@ fn build(app: &gtk::Application) {
     side.append(&said);
     let side_scroll = scrolling(&side);
     side_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
-    columns.append(&side_scroll);
-    columns.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    // The strip over the side and the pages, then those side by side.
+    let bar = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).margin_top(6).margin_bottom(6).margin_start(18).margin_end(24).build();
+    let version = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+    let update = gtk::Button::with_label(t(Key::UpdateCheck));
+    bar.append(&version);
+    bar.append(&update);
+    let both = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).vexpand(true).build();
+    both.append(&side_scroll);
+    both.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    let left = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    left.append(&bar);
+    left.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    left.append(&both);
 
     // The pages.
     let pages = gtk::Stack::builder().hexpand(true).build();
@@ -722,7 +742,8 @@ fn build(app: &gtk::Application) {
     report_buttons.append(&copy_report);
     reports_page.append(&report_buttons);
     pages.add_named(&scrolling(&reports_page), Some(&format!("{:?}", Page::Reports)));
-    columns.append(&pages);
+    both.append(&pages);
+    columns.append(&left);
     columns.append(&gtk::Separator::new(gtk::Orientation::Vertical));
 
     // The chat: its room, its lines, a line to say.
@@ -781,6 +802,8 @@ fn build(app: &gtk::Application) {
         sign_in: sign_in.clone(),
         menu: menu.clone(),
         said,
+        version,
+        update: update.clone(),
         pages,
         search: search.clone(),
         filters: filters.clone(),
@@ -854,6 +877,8 @@ fn build(app: &gtk::Application) {
     });
     let u = ui.clone();
     sign_in.connect_clicked(move |_| if u.lobby.view().user.is_some() { u.lobby.sign_out() } else { u.lobby.sign_in() });
+    let u = ui.clone();
+    update.connect_clicked(move |_| crate::update::pressed(&u.lobby));
     let u = ui.clone();
     search.connect_search_changed(move |_| u.search());
     let u = ui.clone();
@@ -1044,6 +1069,7 @@ fn build(app: &gtk::Application) {
         }
         u.draw();
         crate::drive::step(&*u);
+        crate::update::step(&u.lobby);
         gtk::glib::ControlFlow::Continue
     });
     // Closing while the game runs asks the game (in a game it asks first).

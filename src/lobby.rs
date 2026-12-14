@@ -516,8 +516,8 @@ pub struct View {
     pub user: Option<String>,
     /// What was done last (an error too).
     pub said: String,
-    /// What the update did (update.rs), kept under it.
-    pub update: String,
+    /// Where the launcher's update is (update.rs).
+    pub update: crate::update::Update,
     /// The game joined, and the one hosted (its id).
     pub joined: Option<String>,
     pub mine: Option<String>,
@@ -620,9 +620,14 @@ impl Lobby {
         i.view.version += 1;
     }
 
-    /// What the update did, said under the rest.
-    pub fn updated(&self, s: String) {
-        self.change(|i| i.view.update = s);
+    pub fn updated(&self, u: crate::update::Update) {
+        self.change(|i| i.view.update = u);
+    }
+
+    /// Nothing going on that the launcher's end would interrupt.
+    pub fn idle(&self) -> bool {
+        let i = self.0.lock().expect("the lobby");
+        !i.busy && i.signing_in.is_none() && i.view.joined.is_none()
     }
 
     pub fn view(&self) -> View {

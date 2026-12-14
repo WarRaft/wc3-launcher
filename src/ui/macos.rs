@@ -30,6 +30,10 @@ use std::cell::{Cell, OnceCell, RefCell};
 /// The window's size, its columns' widths.
 const W: f64 = 1200.0;
 const H: f64 = 720.0;
+/// The window's height with the strip over the side and the pages (the
+/// version, its update), where the pages are empty at their top.
+const BAR: f64 = 38.0;
+const FULL: f64 = H + 14.0;
 const SIDE: f64 = 230.0;
 const CHAT: f64 = 380.0;
 const MID: f64 = W - SIDE - CHAT;
@@ -60,6 +64,7 @@ struct Ivars {
     sign_in: OnceCell<Retained<NSButton>>,
     menu: OnceCell<Retained<NSTableView>>,
     said: OnceCell<Retained<NSTextField>>,
+    update: OnceCell<(Retained<NSTextField>, Retained<NSButton>)>,
     pages: RefCell<Vec<Retained<NSView>>>,
     page: Cell<usize>,
     // Games: the search, the filters, the hosted switch; the maps, the
@@ -285,6 +290,7 @@ define_class!(
             // The chat beside the game drawn while it runs too.
             self.draw_lobby();
             crate::drive::step(self);
+            crate::update::step(self.ivars().lobby.get().unwrap());
         }
 
         /// The game in the window, the chat beside it: the game's view
@@ -319,6 +325,12 @@ define_class!(
             let ptr = Retained::into_raw(view) as *mut std::ffi::c_void;
             wc3_run::win::host::embed(ptr);
             crate::game::run(a);
+        }
+
+        /// The strip's button.
+        #[unsafe(method(update:))]
+        fn update(&self, _: Option<&AnyObject>) {
+            crate::update::pressed(self.ivars().lobby.get().unwrap());
         }
 
         /// A page of the menu chosen.
@@ -577,7 +589,7 @@ impl Launcher {
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
-                rect(0.0, 0.0, W, H),
+                rect(0.0, 0.0, W, FULL),
                 NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::FullSizeContentView,
                 NSBackingStoreType::Buffered,
                 false,
@@ -646,7 +658,7 @@ impl Launcher {
         };
 
         // The side: the user, Sign in (out), the menu, what was done last.
-        let side = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), rect(0.0, 0.0, SIDE, H));
+        let side = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), rect(0.0, 0.0, SIDE, FULL - BAR));
         side.setMaterial(NSVisualEffectMaterial::Sidebar);
         side.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         side.setState(NSVisualEffectState::FollowsWindowActiveState);
@@ -678,6 +690,17 @@ impl Launcher {
         let said = wrapping(&side, rect(16.0, 12.0, SIDE - 32.0, 110.0));
         said.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
         said.setTextColor(Some(&NSColor::secondaryLabelColor()));
+
+        // The strip: past the window's own buttons.
+        let bar = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, FULL - BAR, SIDE + MID, BAR));
+        view.addSubview(&bar);
+        let under = NSBox::new(mtm);
+        under.setBoxType(NSBoxType::Separator);
+        under.setFrame(rect(0.0, 0.0, SIDE + MID, 1.0));
+        bar.addSubview(&under);
+        let version = label(&bar, "", rect(88.0, 10.0, SIDE + MID - 88.0 - 216.0, 18.0));
+        version.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        let update = button(&bar, Key::UpdateCheck, sel!(update:), rect(SIDE + MID - 208.0, 4.0, 190.0, 30.0));
 
         // Games: the site's maps (searched, filtered, the hosted only),
         // the chosen one's games.
@@ -857,14 +880,14 @@ impl Launcher {
         button(&reports_page, Key::Copy, sel!(copyReport:), rect(214.0, 16.0, 130.0, 32.0));
 
         // The chat: its own column (beside the game later).
-        let column = NSView::initWithFrame(NSView::alloc(mtm), rect(W - CHAT, 0.0, CHAT, H));
+        let column = NSView::initWithFrame(NSView::alloc(mtm), rect(W - CHAT, 0.0, CHAT, FULL));
         view.addSubview(&column);
         let line = NSBox::new(mtm);
         line.setBoxType(NSBoxType::Separator);
-        line.setFrame(rect(0.0, 0.0, 1.0, H));
+        line.setFrame(rect(0.0, 0.0, 1.0, FULL));
         line.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
         column.addSubview(&line);
-        let rooms = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(14.0, H - 76.0, CHAT - 30.0, 28.0), false);
+        let rooms = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(14.0, FULL - 76.0, CHAT - 30.0, 28.0), false);
         rooms.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         // SAFETY: the target outlives the pop-up.
         unsafe {
@@ -873,7 +896,7 @@ impl Launcher {
         }
         column.addSubview(&rooms);
         let log_scroll = NSTextView::scrollableTextView(mtm);
-        log_scroll.setFrame(rect(16.0, 52.0, CHAT - 32.0, H - 136.0));
+        log_scroll.setFrame(rect(16.0, 52.0, CHAT - 32.0, FULL - 136.0));
         log_scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
         log_scroll.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
         let log = log_scroll.documentView().unwrap().downcast::<NSTextView>().expect("a text view");
@@ -892,7 +915,7 @@ impl Launcher {
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         window.makeKeyAndOrderFront(None);
         let iv = self.ivars();
-        let _ = (iv.window.set(window), iv.user.set(user), iv.sign_in.set(sign_in), iv.menu.set(menu), iv.said.set(said));
+        let _ = (iv.window.set(window), iv.user.set(user), iv.sign_in.set(sign_in), iv.menu.set(menu), iv.said.set(said), iv.update.set((version, update)));
         *iv.pages.borrow_mut() = vec![games_page, lobby_page, game_page, settings_page, reports_page];
         let _ = (iv.report_table.set(report_table), iv.report_text.set(report_text));
         let _ = (iv.search.set(search), iv.filters.set(filters), iv.filter_row.set(filter_row), iv.players.set(players), iv.layout.set(layout), iv.hosted.set(hosted));
@@ -1078,7 +1101,14 @@ impl Launcher {
         self.draw_room(v.room.as_ref());
         self.draw_rooms(&v);
         self.draw_chat(&v);
-        set(iv.said.get().unwrap(), &common::said(&v));
+        set(iv.said.get().unwrap(), &v.said);
+        let (line, button) = iv.update.get().unwrap();
+        let text = v.update.text();
+        set(line, &text);
+        line.setToolTip(Some(&NSString::from_str(&text)));
+        let (title, can) = v.update.button();
+        button.setTitle(&NSString::from_str(title));
+        button.setEnabled(can);
     }
 
     /// Join (Leave), Host, Start: whether they can.

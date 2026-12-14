@@ -30,7 +30,7 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   lobby as it changes; `--start` (owner) starts once two are in with the
   map.
 - **Env:** `WARRAFT_URL` (default https://warraft.org), `WC3_RUN`,
-  `WC3_LAUNCHER_NO_UPDATE=1` (no updates), `WC3_LAUNCHER_PLAY=1` (Play
+  `WC3_LAUNCHER_NO_UPDATE=1` (not asked at start), `WC3_LAUNCHER_PLAY=1` (Play
   pressed once at the start: the game in the window with no clicks, for
   tests), `WC3_LAUNCHER_THEME=dark|light`
   (Windows: instead of the system's), `WC3_LAUNCHER_SETTINGS=<folder>`
@@ -70,20 +70,27 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   by ordinal), the title bar by DWM, the backgrounds and text by
   `WM_CTLCOLOR*`, the lists' headers by custom draw; again on
   `WM_SETTINGCHANGE` "ImmersiveColorSet".
-- **Updates from the GitHub releases** (`update.rs`): the latest asked at
-  start and every 6 h; a newer one's file for this install downloaded
-  (size and SHA-256 the release's) and put in place: the .app and the
-  AppImage replaced at once (the next start is the new one); Windows' setup
-  kept in `<settings>/update`, run at the next start (`/S /R`: silent,
-  launcher started again; the installer waits for the old exe to end); a
-  .deb only says the version is out. Said under the sidebar's line. A
-  build that's none of these (a developer's) asks nothing.
+- **Updates from the GitHub releases** (`update.rs`), in the strip over the
+  first two columns: this version, what's being done, a button (Check for
+  updates, Restart, Download). The latest asked once a run, and by the
+  button; a newer one's file for this install downloaded (size and SHA-256
+  the release's), put in place, the launcher started again as it: the .app
+  and the AppImage replaced, Windows' setup run as the launcher ends (`/S
+  /R`: silent, launcher started again; the installer waits for the old exe
+  to end). At once when nothing's interrupted (no lobby, no game, not
+  signing in), else by the button. A version is tried by itself once
+  (`<settings>/update/tried`): no loop over one that doesn't take. A .deb
+  and a build that's none of these (a developer's) only say the version is
+  out, the button its page; a developer's asks only by the button. Tested
+  whole by `WC3_LAUNCHER_RELEASES=<url>`: a server of one's own giving
+  GitHub's JSON (`tag_name`, `assets`) and a build with a higher version.
 - **Settings are the launcher's own** (hidden tag sets aren't the site's
   profile). Uninstalling leaves them (other wc3 tools read them).
 
 ## Reference: the window
 
-Three columns as the system's Settings:
+A strip over the first two columns (the version, its update: Rules), then
+three columns as the system's Settings:
 
 - **Sidebar:** the user (Sign in…, Sign out) and the menu, each with its
   icon:

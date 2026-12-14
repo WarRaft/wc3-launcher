@@ -33,6 +33,10 @@ use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, w};
 /// The window's size, its columns' widths (96-DPI units).
 const W: i32 = 1200;
 const H: i32 = 720;
+/// The strip over the side and the pages: the version, its update; the
+/// window's height with it.
+const BAR: i32 = 40;
+const FULL: i32 = H + BAR;
 const SIDE: i32 = 230;
 const CHAT: i32 = 380;
 /// The middle column's width, its pages' margins.
@@ -60,6 +64,7 @@ const ROOMS: usize = 116;
 const CHAT_LINE: usize = 117;
 const SAY: usize = 118;
 const REPORTS: usize = 119;
+const UPDATE: usize = 122;
 const SHOW_REPORT: usize = 120;
 const COPY_REPORT: usize = 121;
 /// The graphics settings' controls: `GRAPHICS + setting` (graphics.rs).
@@ -70,6 +75,8 @@ const SLOT_WHAT: [&str; 5] = ["who", "team", "color", "race", "handicap"];
 
 /// `SS_ETCHEDVERT`: a line down; `SS_PATHELLIPSIS`: a path shortened in its middle.
 const ETCHED_VERT: u32 = 0x11;
+/// `SS_ETCHEDHORZ`: a line across.
+const ETCHED_HORZ: u32 = 0x10;
 const PATH_ELLIPSIS: u32 = 0x8000;
 /// `SS_ENDELLIPSIS`: a text cut at its end with "…".
 const END_ELLIPSIS: u32 = 0x4000;
@@ -90,6 +97,9 @@ struct Ui {
     sign_in: HWND,
     menu: HWND,
     said: HWND,
+    /// The strip's line and button.
+    version: HWND,
+    update: HWND,
     pages: [HWND; 5],
     /// The graphics settings' controls, a setting each.
     graphics: Vec<HWND>,
@@ -533,7 +543,11 @@ impl Ui {
         self.draw_map(&v);
         self.draw_room(v.room.as_ref());
         self.draw_chat(&v);
-        set_text(self.said, &common::said(&v));
+        set_text(self.said, &v.said);
+        set_text(self.version, &v.update.text());
+        let (title, can) = v.update.button();
+        set_text(self.update, title);
+        enabled(self.update, can);
     }
 
     /// The chosen map: its words, its games, the buttons, the chat's rooms.
@@ -656,6 +670,7 @@ impl Ui {
                     self.show_page(*p);
                 }
             }
+            (UPDATE, BN_CLICKED) => crate::update::pressed(&self.lobby),
             (SEARCH, EN_CHANGE) => self.search(),
             (REPORTS, LBN_SELCHANGE) => {
                 let text = self.chosen_report().map(|p| crate::report::text(&p)).unwrap_or_default();
@@ -840,6 +855,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                     ui.command(PLAY, BN_CLICKED);
                 }
                 ui.draw();
+                crate::update::step(&ui.lobby);
                 crate::game::asked().filter(|_| !crate::game::running())
             })
             .flatten();
@@ -1118,9 +1134,9 @@ pub fn run() {
         // screen's work area), centred on it.
         let mut work = RECT::default();
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-        let fit = ((work.right - work.left) as f64 * 0.96 / W as f64).min((work.bottom - work.top) as f64 * 0.92 / H as f64);
+        let fit = ((work.right - work.left) as f64 * 0.96 / W as f64).min((work.bottom - work.top) as f64 * 0.92 / FULL as f64);
         let scale = (GetDpiForWindow(hwnd) as f64 / 96.0).min(fit);
-        let mut r = RECT { left: 0, top: 0, right: (W as f64 * scale) as i32, bottom: (H as f64 * scale) as i32 };
+        let mut r = RECT { left: 0, top: 0, right: (W as f64 * scale) as i32, bottom: (FULL as f64 * scale) as i32 };
         let _ = AdjustWindowRect(&mut r, style, false);
         let (ow, oh) = (r.right - r.left, r.bottom - r.top);
         let (x, y) = (work.left + ((work.right - work.left) - ow).max(0) / 2, work.top + ((work.bottom - work.top) - oh).max(0) / 2);
@@ -1156,22 +1172,27 @@ pub fn run() {
             h
         };
 
+        // The strip.
+        let version = child(hwnd, st, "", ellipsis, 0, (22, 11, SIDE + MID - 22 - 200, 20), scale, font);
+        let update = child(hwnd, bt, t(Key::UpdateCheck), push, UPDATE, (SIDE + MID - 186, 6, 170, 28), scale, font);
+        child(hwnd, st, "", ETCHED_HORZ, 0, (0, BAR - 2, SIDE + MID, 2), scale, font);
+
         // The side: the user, Sign in (out), the menu, what was done last.
-        let user = child(hwnd, st, "", ellipsis, 0, (22, 22, SIDE - 40, 22), scale, font);
+        let user = child(hwnd, st, "", ellipsis, 0, (22, BAR + 22, SIDE - 40, 22), scale, font);
         set_font(user, bold);
-        let sign_in = child(hwnd, bt, t(Key::SignIn), push, SIGN_IN, (16, 50, SIDE - 32, 30), scale, font);
-        let menu = child(hwnd, w!("LISTBOX"), "", LBS_NOTIFY as u32 | WS_TABSTOP.0, MENU, (16, 96, SIDE - 32, 130), scale, font);
+        let sign_in = child(hwnd, bt, t(Key::SignIn), push, SIGN_IN, (16, BAR + 50, SIDE - 32, 30), scale, font);
+        let menu = child(hwnd, w!("LISTBOX"), "", LBS_NOTIFY as u32 | WS_TABSTOP.0, MENU, (16, BAR + 96, SIDE - 32, 160), scale, font);
         SendMessageW(menu, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM((30.0 * scale) as isize)));
         for p in PAGES {
             let w = HSTRING::from(format!("  {}", p.title()));
             SendMessageW(menu, LB_ADDSTRING, None, Some(LPARAM(w.as_ptr() as isize)));
         }
-        let said = child(hwnd, st, "", 0, 0, (16, H - 120, SIDE - 32, 104), scale, font);
-        child(hwnd, st, "", ETCHED_VERT, 0, (SIDE, 0, 2, H), scale, font);
-        child(hwnd, st, "", ETCHED_VERT, 0, (SIDE + MID, 0, 2, H), scale, font);
+        let said = child(hwnd, st, "", 0, 0, (16, FULL - 120, SIDE - 32, 104), scale, font);
+        child(hwnd, st, "", ETCHED_VERT, 0, (SIDE, BAR, 2, H), scale, font);
+        child(hwnd, st, "", ETCHED_VERT, 0, (SIDE + MID, 0, 2, FULL), scale, font);
 
         // The pages, each a window of its own in the middle column.
-        let page = || CreateWindowExW(WS_EX_CONTROLPARENT, page_class, w!(""), WS_CHILD | WS_CLIPCHILDREN, (SIDE as f64 * scale) as i32 + 2, 0, (MID as f64 * scale) as i32 - 2, (H as f64 * scale) as i32, Some(hwnd), None, Some(instance.into()), None).unwrap();
+        let page = || CreateWindowExW(WS_EX_CONTROLPARENT, page_class, w!(""), WS_CHILD | WS_CLIPCHILDREN, (SIDE as f64 * scale) as i32 + 2, (BAR as f64 * scale) as i32 + 1, (MID as f64 * scale) as i32 - 2, (H as f64 * scale) as i32, Some(hwnd), None, Some(instance.into()), None).unwrap();
         let right = MID - PAD;
         let wide = MID - 2 * PAD;
 
@@ -1266,9 +1287,9 @@ pub fn run() {
         let cw = CHAT - 32;
         let chat_rooms = child(hwnd, cb, "", list, ROOMS, (cx, 20, cw, 300), scale, font);
         let log_style = WS_BORDER.0 | WS_VSCROLL.0 | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32;
-        let chat_log = child(hwnd, ed, "", log_style, 0, (cx, 56, cw, H - 56 - 64), scale, font);
-        let chat = child(hwnd, ed, "", WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32, CHAT_LINE, (cx, H - 48, cw - 84, 26), scale, font);
-        child(hwnd, bt, t(Key::Say), push, SAY, (cx + cw - 76, H - 50, 76, 30), scale, font);
+        let chat_log = child(hwnd, ed, "", log_style, 0, (cx, 56, cw, FULL - 56 - 64), scale, font);
+        let chat = child(hwnd, ed, "", WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32, CHAT_LINE, (cx, FULL - 48, cw - 84, 26), scale, font);
+        child(hwnd, bt, t(Key::Say), push, SAY, (cx + cw - 76, FULL - 50, 76, 30), scale, font);
 
         let settings = Settings::load();
         let lobby = Lobby::start(settings.token.clone());
@@ -1281,6 +1302,8 @@ pub fn run() {
             sign_in,
             menu,
             said,
+            version,
+            update,
             pages: [games_page, lobby_page, game_page, settings_page, reports_page],
             graphics,
             search,

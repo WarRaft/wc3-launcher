@@ -107,10 +107,18 @@ pub enum Key {
     NotInGame,
     SignOut,
     NotSignedIn,
-    /// Updates: `{v}` the version, `{url}` its page.
-    UpdateInstalled,
-    UpdateNextStart,
+    /// Updates: `{m}` this version, `{v}` the new one, `{p}` percents.
+    UpdateIdle,
+    UpdateAsking,
+    UpdateLatest,
+    UpdateLoading,
+    UpdateReady,
     UpdateOut,
+    UpdateFailed,
+    UpdateNotTaken,
+    UpdateCheck,
+    UpdateRestart,
+    UpdateGet,
 }
 
 /// The system's language (its first preferred), lowercase: `ru`, `en-us` ...
@@ -230,9 +238,17 @@ pub fn t(k: Key) -> &'static str {
         Key::NotInGame => ("Not in a game: join one, or host a map.", "Вы не в игре: войдите в игру или создайте свою из карты."),
         Key::SignOut => ("Sign out", "Выйти"),
         Key::NotSignedIn => ("Not signed in", "Вход не выполнен"),
-        Key::UpdateInstalled => ("Version {v} is installed: it starts next time.", "Установлена версия {v}: она запустится в следующий раз."),
-        Key::UpdateNextStart => ("Version {v} is downloaded: it's installed at the next start.", "Скачана версия {v}: она установится при следующем запуске."),
-        Key::UpdateOut => ("Version {v} is out: {url}", "Вышла версия {v}: {url}"),
+        Key::UpdateIdle => ("Version {m}", "Версия {m}"),
+        Key::UpdateAsking => ("Version {m}: checking for updates…", "Версия {m}: проверяем обновления…"),
+        Key::UpdateLatest => ("Version {m}: the latest", "Версия {m}: последняя"),
+        Key::UpdateLoading => ("Version {m}: downloading {v}, {p}%", "Версия {m}: скачивается {v}, {p}%"),
+        Key::UpdateReady => ("Version {m}: {v} is ready, restart to finish", "Версия {m}: {v} готова, осталось перезапустить"),
+        Key::UpdateOut => ("Version {m}: {v} is out", "Версия {m}: вышла {v}"),
+        Key::UpdateFailed => ("Version {m}: not updated: {why}", "Версия {m}: обновить не вышло: {why}"),
+        Key::UpdateNotTaken => ("{v} didn't install last time", "{v} в прошлый раз не установилась"),
+        Key::UpdateCheck => ("Check for updates", "Проверить обновления"),
+        Key::UpdateRestart => ("Restart", "Перезапустить"),
+        Key::UpdateGet => ("Download", "Скачать"),
     };
     if russian() { ru } else { en }
 }

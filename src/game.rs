@@ -108,8 +108,10 @@ pub fn close() {
 
 /// The launcher started again in this process (its arguments, not the
 /// game's settings).
-fn restart() -> ! {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(std::env::args().next().unwrap_or_default()));
+pub fn restart() -> ! {
+    // An AppImage by its file (the one mounted may be older).
+    let image = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file());
+    let exe = image.or_else(|| std::env::current_exe().ok()).unwrap_or_else(|| PathBuf::from(std::env::args().next().unwrap_or_default()));
     let mut c = std::process::Command::new(&exe);
     c.args(std::env::args().skip(1)).env_remove("WC3_LAUNCHER_PLAY");
     for k in SET.lock().unwrap().iter() {
