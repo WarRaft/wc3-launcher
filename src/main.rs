@@ -21,7 +21,6 @@ use std::path::{Path, PathBuf};
 
 /// The launcher's settings (`launcher.bni` in the user's settings folder
 /// for wc3).
-#[derive(Default)]
 pub struct Settings {
     /// The game's folder.
     pub game: Option<PathBuf>,
@@ -34,6 +33,18 @@ pub struct Settings {
     /// The game's graphics (`graphics.rs`): `[graphics]`, a key a setting
     /// not wc3-run's default.
     pub graphics: Vec<(String, String)>,
+    /// The interface's language chosen (`[launcher] language`: en, ru,
+    /// zh); none: the system's.
+    pub language: Option<String>,
+    /// The chat beside the game (`[launcher] chat_in_game`, 1 or 0); off:
+    /// the game takes the whole window.
+    pub chat_in_game: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { game: None, token: None, hide: Vec::new(), graphics: Vec::new(), language: None, chat_in_game: true }
+    }
 }
 
 /// The user's settings folder for wc3: `~/Library/Application Support/wc3`,
@@ -66,7 +77,7 @@ impl Settings {
             .map(|s| s.get("hide").filter_map(|i| i.fields.first()).filter_map(|f| bni_rs::string::unquote(f).ok()).map(|v| v.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).collect())
             .unwrap_or_default();
         let graphics = graphics::SETTINGS.iter().filter_map(|g| value("graphics", g.key).map(|v| (g.key.to_string(), v))).collect();
-        Settings { game: value("game", "folder").map(PathBuf::from), token: value("site", "token"), hide, graphics }
+        Settings { game: value("game", "folder").map(PathBuf::from), token: value("site", "token"), hide, graphics, language: value("launcher", "language"), chat_in_game: doc.section("launcher").and_then(|s| s.get("chat_in_game").next()).map(|i| i.value_text()).as_deref().map(str::trim) != Some("0") }
     }
 
     /// Writes the settings, the token the file's: a page's settings, loaded
@@ -87,6 +98,15 @@ impl Settings {
         let mut text = String::from("[game]\n");
         if let Some(g) = &self.game {
             text += &format!("folder={}\n", bni_rs::string::quote(&g.to_string_lossy()));
+        }
+        if self.language.is_some() || !self.chat_in_game {
+            text += "\n[launcher]\n";
+        }
+        if let Some(l) = &self.language {
+            text += &format!("language={}\n", bni_rs::string::quote(l));
+        }
+        if !self.chat_in_game {
+            text += "chat_in_game=0\n";
         }
         if let Some(t) = token {
             text += &format!("\n[site]\ntoken={}\n", bni_rs::string::quote(t));
@@ -186,7 +206,7 @@ pub fn play(folder: &Path) -> Result<(), String> {
 /// `name` (wc3-run's `WC3RUN_JOIN`), its UDP 6112 at `udp` (two games on
 /// one machine apart), unless the one started before still runs.
 pub fn play_once(folder: &Path, name: &str, udp: u16) -> Result<(), String> {
-    let env = game_env(vec![("WC3RUN_JOIN", name.to_string()), ("WC3RUN_UDP_PORT", udp.to_string())]);
+    let env = game_env(vec![("WC3RUN_JOIN", name.to_string()), ("WC3RUN_UDP_PORT", udp.to_string()), ("WC3RUN_WAITING", text::t(text::Key::WaitingInGame).to_string())]);
     if game::in_window() {
         game::ask(folder.to_path_buf(), env);
         return Ok(());
@@ -350,7 +370,9 @@ mod tests {
         Settings::set_token(Some("t0k")).unwrap();
         page.save().unwrap();
         assert_eq!(Settings::load().token.as_deref(), Some("t0k"));
-        Settings { game: Some(path.clone()), token: None, hide: hide.clone(), graphics: graphics.clone() }.save().unwrap();
+        Settings { game: Some(path.clone()), token: None, hide: hide.clone(), graphics: graphics.clone(), language: Some("zh".into()), chat_in_game: false }.save().unwrap();
+        assert_eq!(Settings::load().language.as_deref(), Some("zh"));
+        assert!(!Settings::load().chat_in_game);
         assert_eq!(Settings::load().graphics, graphics);
         assert_eq!(graphics::env(&Settings::load().graphics), vec![("WC3RUN_MSAA", "1".to_string()), ("WC3RUN_SHADOWS", "0".to_string())]);
         assert_eq!(Settings::load().token.as_deref(), Some("t0k"));

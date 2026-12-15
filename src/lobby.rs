@@ -86,6 +86,65 @@ pub struct SiteMap {
     /// The players it takes; melee, forces or fixed.
     pub players: u64,
     pub layout: String,
+    /// Its picture on the site (a path there: `/files/<id>/preview.webp`),
+    /// none if it has none.
+    pub preview: String,
+}
+
+/// A picture, its pixels RGBA (straight alpha, the top row first).
+#[derive(Debug, PartialEq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl Image {
+    /// As a PNG file's bytes (what macOS's image is made of; GTK's and Windows' are
+    /// made of the pixels).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn png(&self) -> Vec<u8> {
+        use image::ImageEncoder;
+        let mut out = Vec::new();
+        let _ = image::codecs::png::PngEncoder::new(&mut out).write_image(&self.rgba, self.width, self.height, image::ExtendedColorType::Rgba8);
+        out
+    }
+}
+
+/// The pictures' side at most (a card's, on a screen of 2 pixels a point).
+const PICTURE: u32 = 360;
+
+/// A site's picture (`path` on it): kept in `<settings>/cache/pictures`
+/// once fetched, made `PICTURE` at most.
+fn picture(path: &str) -> Result<Image, String> {
+    let name: String = path.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
+    let kept = crate::settings_folder().map(|f| f.join("cache").join("pictures").join(name));
+    let bytes = match kept.as_ref().and_then(|k| std::fs::read(k).ok()) {
+        Some(b) => b,
+        None => {
+            let mut r = agent().get(format!("{}{path}", site())).call().map_err(|e| e.to_string())?;
+            if r.status().as_u16() != 200 {
+                return Err(format!("HTTP {}", r.status().as_u16()));
+            }
+            let b = r.body_mut().with_config().limit(16 << 20).read_to_vec().map_err(|e| e.to_string())?;
+            if let Some(k) = &kept {
+                let _ = std::fs::create_dir_all(k.parent().unwrap());
+                let _ = std::fs::write(k, &b);
+            }
+            b
+        }
+    };
+    let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+    let img = if img.width() > PICTURE || img.height() > PICTURE { img.thumbnail(PICTURE, PICTURE) } else { img };
+    let rgba = img.to_rgba8();
+    Ok(Image { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+}
+
+/// A picture asked for: being fetched, there, or none to be had.
+enum Picture {
+    Fetching,
+    Got(Arc<Image>),
+    Failed,
 }
 
 fn agent() -> ureq::Agent {
@@ -161,14 +220,16 @@ pub fn maps(ask: &MapQuery) -> Result<Vec<SiteMap>, String> {
             description: s(&m["map"]["description"]),
             players: m["map"]["players"].as_u64().unwrap_or(0),
             layout: s(&m["map"]["layout"]),
+            preview: s(&m["preview"]),
         })
         .filter(|m| !m.file.is_empty())
         .collect())
 }
 
-/// A map of the site hosted by its bot for the signed-in user.
-pub fn host(token: &str, file: &str, name: &str) -> Result<Hosted, String> {
-    let body = serde_json::json!({ "file": file, "name": name });
+/// A map of the site hosted by its bot for the signed-in user; `quick`:
+/// the map's quick lobby with room (made if there's none), to join.
+pub fn host(token: &str, file: &str, name: &str, quick: bool) -> Result<Hosted, String> {
+    let body = serde_json::json!({ "file": file, "name": name, "quick": quick });
     let r = agent().post(format!("{}/api/games?seat={}", site(), seat())).header("Authorization", &format!("Bearer {token}")).header("Content-Type", "application/json").send(body.to_string());
     Ok(Hosted::of(&answer(r)?))
 }
@@ -246,6 +307,11 @@ pub struct Room {
     pub owner: bool,
     /// The map is in the game's folder.
     pub map_ready: bool,
+    /// A quick game's: it starts by itself once full.
+    pub quick: bool,
+    /// The players' slots taken, and all (open, taken).
+    pub taken: usize,
+    pub places: usize,
 }
 
 fn room_of(v: &Value, map_ready: bool) -> Room {
@@ -290,23 +356,50 @@ fn room_of(v: &Value, map_ready: bool) -> Room {
         left: v["left"].as_u64().unwrap_or(0),
         you,
         map_ready,
+        quick: v["quick"].as_bool().unwrap_or(false),
+        taken: v["lobby_slots"].as_array().into_iter().flatten().filter(|x| x["kind"] == "player").count(),
+        places: v["lobby_slots"].as_array().into_iter().flatten().filter(|x| x["kind"] == "player" || x["kind"] == "open").count(),
     }
 }
 
 /// The site's file `file` (a map) put in the game's `Maps\Download` as
-/// `name` (what the bot says the game has it as).
-fn download_map(game_dir: &std::path::Path, file: &str, name: &str) -> Result<(), String> {
+/// `name` (what the bot says the game has it as), `size` bytes (0: not
+/// known): one there of that size already is taken as it (false: nothing
+/// fetched). `progress` is told the bytes got and all, as they come.
+fn download_map(game_dir: &std::path::Path, file: &str, name: &str, size: u64, mut progress: impl FnMut(u64, u64)) -> Result<bool, String> {
+    use std::io::{Read, Write};
     let dir = game_dir.join("Maps").join("Download");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let to = dir.join(name.replace(['\\', '/'], "_"));
+    if size > 0 && std::fs::metadata(&to).is_ok_and(|m| m.len() == size) {
+        return Ok(false);
+    }
     let mut r = agent().get(format!("{}/files/{file}", site())).call().map_err(|e| e.to_string())?;
     if r.status().as_u16() != 200 {
-        return Err(format!("the map: HTTP {}", r.status().as_u16()));
+        return Err(format!("HTTP {}", r.status().as_u16()));
     }
-    let bytes = r.body_mut().with_config().limit(512 << 20).read_to_vec().map_err(|e| e.to_string())?;
-    let to = dir.join(name.replace(['\\', '/'], "_"));
+    let all = r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(size);
     let tmp = to.with_extension("part");
-    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &to).map_err(|e| e.to_string())
+    let mut out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    let mut body = r.body_mut().with_config().limit(512 << 20).reader();
+    let (mut got, mut buf, mut told) = (0u64, vec![0u8; 64 << 10], std::time::Instant::now());
+    progress(0, all);
+    loop {
+        let n = body.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        got += n as u64;
+        if told.elapsed() > Duration::from_millis(200) {
+            told = std::time::Instant::now();
+            progress(got, all);
+        }
+    }
+    drop(out);
+    progress(got, all);
+    std::fs::rename(&tmp, &to).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 /// A game's announcement as the site gives it (its port 0), or none: the
@@ -552,6 +645,11 @@ struct Inner {
     /// The maps asked as; asked again how many times (the last's answer kept).
     map_query: MapQuery,
     map_asked: u64,
+    /// The maps' pictures asked for (by their path on the site); those
+    /// still to fetch, in turn (one thread at a time).
+    pictures: std::collections::HashMap<String, Picture>,
+    to_fetch: std::collections::VecDeque<String>,
+    fetching: bool,
 }
 
 #[derive(Clone)]
@@ -645,6 +743,53 @@ impl Lobby {
 
     pub fn view(&self) -> View {
         self.0.lock().expect("the lobby").view.clone()
+    }
+
+    /// A map's picture (its path on the site): none till it's fetched (a
+    /// thread of the lobby's; `version` changes when it's here), or if it
+    /// can't be.
+    pub fn picture(&self, path: &str) -> Option<Arc<Image>> {
+        if path.is_empty() {
+            return None;
+        }
+        let mut i = self.0.lock().expect("the lobby");
+        match i.pictures.get(path) {
+            Some(Picture::Got(p)) => return Some(p.clone()),
+            Some(_) => return None,
+            None => {}
+        }
+        i.pictures.insert(path.to_string(), Picture::Fetching);
+        i.to_fetch.push_back(path.to_string());
+        if !i.fetching {
+            i.fetching = true;
+            let me = self.clone();
+            std::thread::spawn(move || {
+                loop {
+                    // Taken, or the thread's end said, under one lock.
+                    let p = {
+                        let mut i = me.0.lock().expect("the lobby");
+                        match i.to_fetch.pop_front() {
+                            Some(p) => p,
+                            None => {
+                                i.fetching = false;
+                                break;
+                            }
+                        }
+                    };
+                    let got = match picture(&p) {
+                        Ok(img) => Picture::Got(Arc::new(img)),
+                        Err(e) => {
+                            log::warn!("the picture {p}: {e}");
+                            Picture::Failed
+                        }
+                    };
+                    me.change(|i| {
+                        i.pictures.insert(p, got);
+                    });
+                }
+            });
+        }
+        None
     }
 
     fn say(&self, s: impl Into<String>) {
@@ -742,13 +887,14 @@ impl Lobby {
                 i.view.joined = None;
                 i.view.room = None;
             });
+            me.say(t(Key::Joining));
             let you = match act(&token, &id, "join", None) {
                 Ok(v) => v["you"].as_str().unwrap_or("").to_string(),
-                Err(e) => return me.say(e),
+                Err(e) => return me.say(t(Key::JoinFailed).replace("{why}", &e)),
             };
             me.change(|i| {
                 i.view.joined = Some(id.clone());
-                i.view.said = t(Key::Joined).into();
+                i.view.said = t(Key::InLobby).into();
             });
             let me = me.clone();
             std::thread::spawn(move || me.room(id, token, you, game_dir, play));
@@ -783,18 +929,35 @@ impl Lobby {
             };
             if !tried_map {
                 tried_map = true;
-                if let (Some(dir), Some(file), Some(name)) = (&game_dir, v["file"].as_str(), v["map"].as_str()) {
-                    self.say(t(Key::MapDownloading));
-                    match download_map(dir, file, name) {
-                        Ok(()) => {
-                            map_ready = true;
-                            self.say(t(Key::Joined));
+                match (&game_dir, v["file"].as_str(), v["map"].as_str()) {
+                    (Some(dir), Some(file), Some(name)) => {
+                        let size = self.0.lock().expect("the lobby").view.maps.iter().find(|m| m.file == file).map(|m| m.size).unwrap_or(0);
+                        let mb = |b: u64| format!("{:.1}", b as f64 / (1 << 20) as f64);
+                        let said = |got: u64, all: u64| {
+                            let p = if all > 0 { got * 100 / all } else { 0 };
+                            t(Key::MapDownloadingOf).replace("{name}", name).replace("{got}", &mb(got)).replace("{all}", &mb(all)).replace("{p}", &p.to_string())
+                        };
+                        match download_map(dir, file, name, size, |got, all| self.say(said(got, all))) {
+                            Ok(fetched) => {
+                                map_ready = true;
+                                self.say(t(if fetched { Key::MapReady } else { Key::MapThere }).replace("{name}", name));
+                            }
+                            Err(e) => self.say(t(Key::MapFailed).replace("{why}", &e)),
                         }
-                        Err(e) => self.say(e),
                     }
+                    (None, ..) => self.say(t(Key::NeedFolder)),
+                    _ => {}
                 }
             }
             let room = room_of(&v, map_ready);
+            // Where the lobby is, said (the map's own words left while it's fetched).
+            if map_ready && room.lobby == "open" {
+                let k = if room.quick { Key::QuickJoined } else if room.owner { Key::JoinedOwner } else { Key::Joined };
+                let line = t(k).replace("{name}", &room.name).replace("{taken}", &room.taken.to_string()).replace("{all}", &room.places.to_string());
+                if self.0.lock().expect("the lobby").view.said != line {
+                    self.say(line);
+                }
+            }
             // Out of the lobby (dropped by the site) before it started.
             if room.lobby == "open" && !room.members.iter().any(|(n, _)| *n == you) {
                 break;
@@ -811,7 +974,7 @@ impl Lobby {
                     match join(&id, Some(token.clone()), udp) {
                         Ok(b) => {
                             let said = match play(&you, udp) {
-                                Ok(()) => t(Key::GameStarting).to_string(),
+                                Ok(()) => t(Key::GameStartingLong).to_string(),
                                 Err(e) => e,
                             };
                             self.change(|i| {
@@ -847,19 +1010,29 @@ impl Lobby {
         });
     }
 
-    /// Hosts the site's map `file` and joins its lobby.
-    pub fn host(&self, file: &str, game_dir: Option<std::path::PathBuf>, play: impl FnOnce(&str, u16) -> Result<(), String> + Send + 'static) {
-        use crate::text::Key;
+    /// Hosts the site's map `file` and joins its lobby; `quick`: joins the
+    /// map's quick lobby with room (one made if there's none), which starts
+    /// by itself once full.
+    pub fn host(&self, file: &str, quick: bool, game_dir: Option<std::path::PathBuf>, play: impl FnOnce(&str, u16) -> Result<(), String> + Send + 'static) {
+        use crate::text::{Key, t};
         let Some(token) = self.0.lock().expect("the lobby").token.clone() else {
-            return self.say(crate::text::t(Key::SignInFirst));
+            return self.say(t(if quick { Key::SignInToPlay } else { Key::SignInFirst }));
         };
+        if game_dir.is_none() {
+            return self.say(t(Key::NeedFolder));
+        }
         let file = file.to_string();
         let me = self.clone();
-        self.task(move |_| match host(&token, &file, "") {
+        self.say(t(if quick { Key::QuickSearching } else { Key::Hosting }));
+        self.task(move |_| match host(&token, &file, "", quick) {
             Ok(g) => {
                 me.change(|i| {
-                    i.view.mine = Some(g.id.clone());
-                    i.view.games.insert(0, g.clone());
+                    if g.owner == i.user_id.clone().unwrap_or_default() {
+                        i.view.mine = Some(g.id.clone());
+                    }
+                    if !i.view.games.iter().any(|x| x.id == g.id) {
+                        i.view.games.insert(0, g.clone());
+                    }
                 });
                 // The task is done: joining is one of its own.
                 let me2 = me.clone();
@@ -870,7 +1043,7 @@ impl Lobby {
                     me2.join(&g.id, game_dir, play);
                 });
             }
-            Err(e) => me.say(e),
+            Err(e) => me.say(t(Key::HostFailed).replace("{why}", &e)),
         });
     }
 

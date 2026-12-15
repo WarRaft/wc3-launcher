@@ -30,7 +30,7 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   lobby as it changes; `--start` (owner) starts once two are in with the
   map.
 - **Env:** `WARRAFT_URL` (default https://warraft.org), `WC3_RUN`,
-  `WC3_LAUNCHER_NO_UPDATE=1` (not asked at start), `WC3_LAUNCHER_PLAY=1` (Play
+  `WC3_LAUNCHER_NO_UPDATE=1` (not asked at start), `WC3_LAUNCHER_LANG=en|ru|zh`, `WC3_LAUNCHER_PLAY=1` (Play
   pressed once at the start: the game in the window with no clicks, for
   tests), `WC3_LAUNCHER_THEME=dark|light`
   (Windows: instead of the system's), `WC3_LAUNCHER_SETTINGS=<folder>`
@@ -61,8 +61,16 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   (`game::prepare`). When a game ends the launcher re-execs itself (same
   pid): a run leaves state in the process. Windows, Linux and `join`:
   wc3-run in a process of its own (in-window there next).
-- **Words** in the system's language: Russian (also for Ukrainian and
-  Belarusian), else English.
+- **Words** in three languages (`text.rs`, `graphics.rs`): English,
+  Russian, Chinese (Simplified). `WC3_LAUNCHER_LANG=en|ru|zh`, else
+  `launcher.bni`'s `[launcher] language`, else the system's (Russian also
+  for Ukrainian and Belarusian, Chinese for any Chinese, else English).
+  Every step said as it goes (`View::said`, in the side and on the map's
+  and the lobby's pages): looking for a lobby, opening one, joining, the
+  map's download in MB and percent (or "already in the game's folder"),
+  where the lobby is (players in, who starts it), the game starting; the
+  game's black till its loading screen says what it waits for
+  (`WC3RUN_WAITING`, wc3-run's).
 - **The system's theme, as it changes.** macOS and GTK follow it
   themselves; Windows' controls have none: `ui/windows.rs` reads
   `AppsUseLightTheme`, sets Explorer's dark themes (`DarkMode_Explorer`,
@@ -70,8 +78,8 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   by ordinal), the title bar by DWM, the backgrounds and text by
   `WM_CTLCOLOR*`, the lists' headers by custom draw; again on
   `WM_SETTINGCHANGE` "ImmersiveColorSet".
-- **Updates from the GitHub releases** (`update.rs`), in the strip over the
-  first two columns: this version, what's being done, a button (Check for
+- **Updates from the GitHub releases** (`update.rs`), at the side's
+  bottom: this version, what's being done, a button (Check for
   updates, Restart, Download). The latest asked once a run, and by the
   button; a newer one's file for this install downloaded (size and SHA-256
   the release's), put in place, the launcher started again as it: the .app
@@ -89,21 +97,27 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
 
 ## Reference: the window
 
-A strip over the first two columns (the version, its update: Rules), then
-three columns as the system's Settings:
+A strip over the first two columns (the header: WarRaft — the launcher),
+then three columns as the system's Settings (the version and its update
+at the side's bottom: Rules):
 
 - **Sidebar:** the user (Sign in…, Sign out) and the menu, each with its
   icon:
   - **Games** — the site's maps, the one list to find what to play (the
-    site's Games page as a list, same `/api/maps`: posts tagged #map, each
-    its newest file with its w3i's name, type, players, author). Search;
+    site's Games page: its cards, same `/api/maps`: posts tagged #map,
+    each its newest file with its w3i's name, type, players, author; a
+    card its picture, kept in `<settings>/cache/pictures`, the players and
+    games now over it, the post's title, author · type). Search;
     filter by players and type; hosted-only switch; hidden tag sets
     (Filters' second row: Hide tags → New set…, a token field of the
     site's tags; each set shown beside, Show again in the pull-down; a map
     whose post has all of a set's tags isn't listed: the site's `hide=`).
-    An empty list says what was asked left maps out, not "no maps". Each
-    map's current games counted; the chosen map's games under it: Join, or
-    Host it (its description under the table).
+    An empty list says what was asked left maps out, not "no maps". A card
+    pressed: the map's page (‹ All maps back): its picture, what it is, its
+    description; **Play** (a quick game: the map's quick lobby with room
+    joined, one opened if none, started by the site once full: website-rs
+    `POST /api/games {quick}`), **Host** (one's own lobby), each with what
+    it does said beside it; what's going on; its games now: Join.
   - **Lobby** — the joined game's.
   - **Warcraft III** — the folder (Choose…: the system's folder dialog;
     says at once 1.26a by Game.dll's version 1.26.0.6401, another version
@@ -133,7 +147,8 @@ three columns as the system's Settings:
     /select,`, `org.freedesktop.FileManager1.ShowItems`, else its
     folder), Copy.
 - **Middle:** the menu's page.
-- **Right: chat** — rooms: everyone's; the map's (the joined game's map,
+- **Right: chat** — **Show in the game** over it (`[launcher]
+  chat_in_game`, 1 by default; 0: the game takes the whole window); rooms: everyone's; the map's (the joined game's map,
   else the one chosen in Games); the joined game's players'. New lines of
   another room counted in its name.
 

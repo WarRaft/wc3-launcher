@@ -1,7 +1,7 @@
 //! AppKit: one window in three columns, as the system's Settings. On the
 //! left (a sidebar) the user (Sign in, Sign out) and the menu: Games (the
-//! site's maps, searched and filtered, each with the games hosted from it
-//! now: the site's Games page as a list; Host, Join), Lobby (the joined
+//! site's maps, searched and filtered, as cards: the site's Games page; a
+//! map's own page: Play, Host, its games to join), Lobby (the joined
 //! game's, as the game's own lobby: a row a slot), Warcraft III (the
 //! folder, Play). In
 //! the middle the menu's page. On the right the chat: its room chosen
@@ -18,7 +18,7 @@ use crate::text::{Key, t};
 use crate::{Settings, check, lobby_game, play, status};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AllocAnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSControlSize, NSFont, NSLineBreakMode,
     NSAlert, NSAlertFirstButtonReturn, NSMenu, NSMenuItem, NSModalResponseOK, NSTextFieldDelegate, NSTokenField, NSTokenFieldDelegate, NSOpenPanel, NSPopUpButton, NSScrollView, NSSearchField, NSSwitch, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSControlTextEditingDelegate, NSTableViewStyle, NSImage, NSImageView, NSTextField, NSTextView, NSView,
@@ -37,11 +37,15 @@ const FULL: f64 = H + 14.0;
 const SIDE: f64 = 230.0;
 const CHAT: f64 = 380.0;
 const MID: f64 = W - SIDE - CHAT;
-/// The maps' table's top (under the search; the filters' rows lower it,
+/// The maps' cards' top (under the search; the filters' rows lower it,
 /// by `FILTERS`) and bottom.
 const MAPS_TOP: f64 = H - 122.0;
 const FILTERS: f64 = 70.0;
-const MAPS_BOTTOM: f64 = 236.0;
+const MAPS_BOTTOM: f64 = 12.0;
+/// A card: its width (three in a row), its picture's side, its height.
+const CARD_W: f64 = 172.0;
+const CARD_GAP: f64 = 13.0;
+const CARD_H: f64 = 226.0;
 
 /// A page's icon (an SF Symbol) and colour, as the Settings' are.
 fn icon(page: Page) -> (&'static str, (f64, f64, f64)) {
@@ -83,10 +87,28 @@ struct Ivars {
     tag_names: RefCell<Vec<String>>,
     /// The maps' answers drawn (`View::maps_answered`).
     maps_answered: Cell<u64>,
-    maps: OnceCell<Retained<NSTableView>>,
-    map_about: OnceCell<Retained<NSTextField>>,
+    /// The maps' list (search, filters, cards) and a map's page: one shown.
+    browse: OnceCell<Retained<NSView>>,
+    grid: OnceCell<Retained<NSScrollView>>,
+    no_maps: OnceCell<Retained<NSTextField>>,
+    cards: RefCell<Vec<CardView>>,
+    cards_drawn: RefCell<Vec<common::Card>>,
+    /// The map chosen (its post): its page shown.
+    chosen: RefCell<Option<String>>,
+    map_view: OnceCell<Retained<NSView>>,
+    map_title: OnceCell<Retained<NSTextField>>,
+    map_facts: OnceCell<Retained<NSTextField>>,
+    map_text: OnceCell<Retained<NSTextField>>,
+    map_image: OnceCell<Retained<NSImageView>>,
+    /// The picture the map's page shows (its path), none yet.
+    map_image_of: RefCell<Option<String>>,
+    quick_about: OnceCell<Retained<NSTextField>>,
+    host_about: OnceCell<Retained<NSTextField>>,
+    map_said: OnceCell<Retained<NSTextField>>,
+    map_games: OnceCell<Retained<NSTextField>>,
     games: OnceCell<Retained<NSTableView>>,
     join: OnceCell<Retained<NSButton>>,
+    quick: OnceCell<Retained<NSButton>>,
     host: OnceCell<Retained<NSButton>>,
     /// Every game hosted now (the maps' Games column).
     all_games: RefCell<Vec<Hosted>>,
@@ -94,6 +116,8 @@ struct Ivars {
     room: OnceCell<Retained<NSTextField>>,
     room_map: OnceCell<Retained<NSTextField>>,
     not_in: OnceCell<Retained<NSTextField>>,
+    /// What's going on (the lobby's steps said), over the buttons.
+    room_said: OnceCell<Retained<NSTextField>>,
     start: OnceCell<Retained<NSButton>>,
     leave: OnceCell<Retained<NSButton>>,
     rows: RefCell<Vec<Row>>,
@@ -125,6 +149,20 @@ struct Ivars {
     report_table: OnceCell<Retained<NSTableView>>,
     report_text: OnceCell<Retained<NSTextView>>,
     reports: RefCell<Vec<crate::report::Report>>,
+}
+
+/// A map's card: a button of its picture and name (pressed: its page),
+/// the line under, its badge; the picture's path, whether it's shown.
+struct CardView {
+    button: Retained<NSButton>,
+    picture: String,
+    shown: bool,
+}
+
+/// An image of a picture of the lobby's.
+fn ns_image(p: &crate::lobby::Image) -> Option<Retained<NSImage>> {
+    let data = objc2_foundation::NSData::with_bytes(&p.png());
+    NSImage::initWithData(NSImage::alloc(), &data)
 }
 
 /// A slot's row: its colour, and pop-ups.
@@ -178,10 +216,8 @@ define_class!(
                 PAGES.len() as NSInteger
             } else if is(&iv.report_table) {
                 iv.reports.borrow().len() as NSInteger
-            } else if is(&iv.games) {
-                iv.game_list.borrow().len() as NSInteger
             } else {
-                iv.map_list.borrow().len() as NSInteger
+                iv.game_list.borrow().len() as NSInteger
             }
         }
 
@@ -309,22 +345,37 @@ define_class!(
             window.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable);
             window.setTitlebarAppearsTransparent(false);
             window.setTitleVisibility(NSWindowTitleVisibility::Visible);
-            window.setContentSize(NSSize::new(w + CHAT, h));
+            // The chat beside it, or the game the whole window (the switch).
+            let chat_w = if self.ivars().settings.borrow().chat_in_game { CHAT } else { 0.0 };
+            window.setContentSize(NSSize::new(w + chat_w, h));
             window.center();
-            let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, w + CHAT, h));
+            let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, w + chat_w, h));
             content.setWantsLayer(true);
             let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, w, h));
             content.addSubview(&view);
             let chat = self.ivars().chat_column.get().unwrap();
             chat.removeFromSuperview();
-            chat.setFrame(rect(w, 0.0, CHAT, h));
-            content.addSubview(chat);
+            if chat_w > 0.0 {
+                chat.setFrame(rect(w, 0.0, CHAT, h));
+                content.addSubview(chat);
+            }
             window.setContentView(Some(&content));
             window.makeKeyAndOrderFront(None);
             let _ = self.ivars().game_view.set(view.clone());
             let ptr = Retained::into_raw(view) as *mut std::ffi::c_void;
             wc3_run::win::host::embed(ptr);
             crate::game::run(a);
+        }
+
+        /// The chat's switch: beside the game, or the game the whole window.
+        #[unsafe(method(chatInGame:))]
+        fn chat_in_game(&self, sender: Option<&NSButton>) {
+            let Some(b) = sender else { return };
+            let mut s = self.ivars().settings.borrow_mut();
+            s.chat_in_game = b.state() != 0;
+            if let Err(e) = s.save() {
+                eprintln!("wc3-launcher: settings not saved: {e}");
+            }
         }
 
         /// The strip's button.
@@ -401,25 +452,30 @@ define_class!(
             self.ivars().lobby.get().unwrap().leave();
         }
 
+        /// Host: the chosen map hosted, its lobby joined.
         #[unsafe(method(host:))]
         fn host(&self, _: Option<&AnyObject>) {
-            let iv = self.ivars();
-            let i = iv.maps.get().unwrap().selectedRow();
-            let file = usize::try_from(i).ok().and_then(|i| iv.map_list.borrow().get(i).map(|m| m.file.clone()));
-            if let Some(file) = file {
-                let (dir, play) = lobby_game();
-                iv.lobby.get().unwrap().host(&file, dir, play);
-            }
+            self.host_chosen(false);
         }
 
-        /// A map chosen: what it is, its games, whether Host can, its chat offered.
-        #[unsafe(method(pickMap:))]
-        fn pick_map(&self, _: Option<&AnyObject>) {
-            self.about_map();
-            let v = self.ivars().lobby.get().unwrap().view();
-            self.draw_map_games(&v);
-            self.buttons(&v);
-            self.draw_rooms(&v);
+        /// Play: the chosen map's quick lobby joined (made if none has room).
+        #[unsafe(method(quick:))]
+        fn quick(&self, _: Option<&AnyObject>) {
+            self.host_chosen(true);
+        }
+
+        /// A map's card pressed (its tag the map's place): its page shown.
+        #[unsafe(method(pickCard:))]
+        fn pick_card(&self, sender: Option<&NSButton>) {
+            let Some(b) = sender else { return };
+            let post = self.ivars().map_list.borrow().get(b.tag() as usize).map(|m| m.post.clone());
+            self.choose_map(post);
+        }
+
+        /// Back to the maps.
+        #[unsafe(method(back:))]
+        fn back(&self, _: Option<&AnyObject>) {
+            self.choose_map(None);
         }
 
         /// The search, a filter or the hosted switch changed: the maps asked again.
@@ -447,9 +503,10 @@ define_class!(
             let row = iv.filter_row.get().unwrap();
             let show = row.isHidden();
             row.setHidden(!show);
-            let scroll = iv.maps.get().unwrap().enclosingScrollView().unwrap();
             let top = if show { MAPS_TOP - FILTERS } else { MAPS_TOP };
-            scroll.setFrame(rect(24.0, MAPS_BOTTOM, MID - 48.0, top - MAPS_BOTTOM));
+            iv.grid.get().unwrap().setFrame(rect(24.0, MAPS_BOTTOM, MID - 48.0, top - MAPS_BOTTOM));
+            *iv.cards_drawn.borrow_mut() = Vec::new();
+            self.draw_cards();
         }
 
         /// The hidden tags' pull-down: a new set, or one shown again.
@@ -687,7 +744,7 @@ impl Launcher {
         }
         menu_scroll.setDocumentView(Some(&menu));
         side.addSubview(&menu_scroll);
-        let said = wrapping(&side, rect(16.0, 12.0, SIDE - 32.0, 110.0));
+        let said = wrapping(&side, rect(16.0, 76.0, SIDE - 32.0, 50.0));
         said.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
         said.setTextColor(Some(&NSColor::secondaryLabelColor()));
 
@@ -698,35 +755,42 @@ impl Launcher {
         under.setBoxType(NSBoxType::Separator);
         under.setFrame(rect(0.0, 0.0, SIDE + MID, 1.0));
         bar.addSubview(&under);
-        let version = label(&bar, "", rect(88.0, 10.0, SIDE + MID - 88.0 - 216.0, 18.0));
+        let header = label(&bar, t(Key::Header), rect(88.0, 10.0, SIDE + MID - 100.0, 18.0));
+        header.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+        // The version and its update: the side's bottom.
+        let version = label(&side, "", rect(16.0, 44.0, SIDE - 32.0, 16.0));
+        version.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
+        version.setTextColor(Some(&NSColor::secondaryLabelColor()));
         version.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        let update = button(&bar, Key::UpdateCheck, sel!(update:), rect(SIDE + MID - 208.0, 4.0, 190.0, 30.0));
+        let update = button(&side, Key::UpdateCheck, sel!(update:), rect(10.0, 8.0, SIDE - 20.0, 30.0));
 
         // Games: the site's maps (searched, filtered, the hosted only),
         // the chosen one's games.
         let games_page = page();
-        title(&games_page, Page::Games.title());
-        let search = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), rect(24.0, H - 112.0, 250.0, 28.0));
+        let browse = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, MID, H));
+        games_page.addSubview(&browse);
+        title(&browse, Page::Games.title());
+        let search = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), rect(24.0, H - 112.0, 220.0, 28.0));
         search.setPlaceholderString(Some(&NSString::from_str(t(Key::SearchMaps))));
         // SAFETY: the target outlives the field.
         unsafe {
             search.setTarget(Some(self));
             search.setAction(Some(sel!(search:)));
         }
-        games_page.addSubview(&search);
-        let filters = button(&games_page, Key::Filters, sel!(filters:), rect(280.0, H - 114.0, 110.0, 32.0));
-        let hosted = NSSwitch::initWithFrame(NSSwitch::alloc(mtm), rect(400.0, H - 110.0, 40.0, 24.0));
+        browse.addSubview(&search);
+        let filters = button(&browse, Key::Filters, sel!(filters:), rect(250.0, H - 114.0, 110.0, 32.0));
+        let hosted = NSSwitch::initWithFrame(NSSwitch::alloc(mtm), rect(370.0, H - 110.0, 40.0, 24.0));
         // SAFETY: the target outlives the switch.
         unsafe {
             hosted.setTarget(Some(self));
             hosted.setAction(Some(sel!(search:)));
         }
-        games_page.addSubview(&hosted);
-        label(&games_page, t(Key::HostedOnly), rect(446.0, H - 108.0, MID - 470.0, 20.0));
+        browse.addSubview(&hosted);
+        label(&browse, t(Key::HostedOnly), rect(416.0, H - 108.0, MID - 440.0, 20.0));
         // Two rows: the players and the type; the hidden tags.
         let filter_row = NSView::initWithFrame(NSView::alloc(mtm), rect(24.0, H - 186.0, MID - 48.0, 64.0));
         filter_row.setHidden(true);
-        games_page.addSubview(&filter_row);
+        browse.addSubview(&filter_row);
         let choice = |x: f64, name: Key, items: Vec<String>| {
             label(&filter_row, t(name), rect(x, 40.0, 70.0, 20.0));
             let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(x + 72.0, 36.0, 140.0, 26.0), false);
@@ -751,26 +815,61 @@ impl Launcher {
         let hidden_said = label(&filter_row, "", rect(160.0, 6.0, MID - 48.0 - 160.0, 20.0));
         hidden_said.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         hidden_said.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        let maps = table(
-            &games_page,
-            rect(24.0, MAPS_BOTTOM, MID - 48.0, MAPS_TOP - MAPS_BOTTOM),
-            &common::MAP_COLUMNS,
-            sel!(pickMap:),
-        );
-        let map_about = wrapping(&games_page, rect(24.0, 178.0, MID - 48.0, 50.0));
-        map_about.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
-        map_about.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        map_about.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        // The cards: a scroll of buttons (made as the maps come).
+        let grid = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(24.0, MAPS_BOTTOM, MID - 48.0, MAPS_TOP - MAPS_BOTTOM));
+        grid.setHasVerticalScroller(true);
+        grid.setDrawsBackground(false);
+        grid.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
+        grid.setDocumentView(Some(&NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, MID - 48.0, 10.0))));
+        browse.addSubview(&grid);
+        let no_maps = wrapping(&browse, rect(24.0, MAPS_TOP - 60.0, MID - 48.0, 50.0));
+        no_maps.setTextColor(Some(&NSColor::secondaryLabelColor()));
+
+        // A map's page: back, its name, what it is, its picture and
+        // description; Play, Host and what they do; what's going on; its
+        // games, Join.
+        let map_view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, MID, H));
+        map_view.setHidden(true);
+        games_page.addSubview(&map_view);
+        button(&map_view, Key::Back, sel!(back:), rect(14.0, H - 74.0, 150.0, 30.0));
+        let map_title = label(&map_view, "", rect(24.0, H - 112.0, MID - 48.0, 30.0));
+        map_title.setFont(Some(&NSFont::boldSystemFontOfSize(22.0)));
+        map_title.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        let map_image = NSImageView::initWithFrame(NSImageView::alloc(mtm), rect(24.0, H - 300.0, 176.0, 176.0));
+        map_image.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
+        map_image.setWantsLayer(true);
+        if let Some(l) = map_image.layer() {
+            l.setCornerRadius(8.0);
+            l.setMasksToBounds(true);
+        }
+        map_view.addSubview(&map_image);
+        let map_facts = label(&map_view, "", rect(214.0, H - 144.0, MID - 238.0, 20.0));
+        map_facts.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        map_facts.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        let map_text = wrapping(&map_view, rect(214.0, H - 300.0, MID - 238.0, 150.0));
+        map_text.cell().unwrap().setTruncatesLastVisibleLine(true);
+        let quick = button(&map_view, Key::Play, sel!(quick:), rect(18.0, H - 352.0, 170.0, 40.0));
+        quick.setKeyEquivalent(&NSString::from_str("\r"));
+        quick.setControlSize(NSControlSize::Large);
+        let quick_about = wrapping(&map_view, rect(200.0, H - 352.0, MID - 224.0, 38.0));
+        quick_about.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
+        let host = button(&map_view, Key::Host, sel!(host:), rect(18.0, H - 398.0, 170.0, 34.0));
+        let host_about = wrapping(&map_view, rect(200.0, H - 398.0, MID - 224.0, 34.0));
+        host_about.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
+        let map_said = wrapping(&map_view, rect(24.0, H - 452.0, MID - 48.0, 42.0));
+        map_said.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+        map_said.setTextColor(Some(&NSColor::systemBlueColor()));
+        let map_games = wrapping(&map_view, rect(24.0, H - 486.0, MID - 48.0, 34.0));
+        map_games.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
         let games = table(
-            &games_page,
-            rect(24.0, 56.0, MID - 48.0, 114.0),
+            &map_view,
+            rect(24.0, 56.0, MID - 48.0, H - 492.0 - 56.0),
             &common::GAME_COLUMNS,
             sel!(pickGame:),
         );
         // SAFETY: the target outlives the table.
         unsafe { games.setDoubleAction(Some(sel!(join:))) };
-        let join = button(&games_page, Key::Join, sel!(join:), rect(MID - 272.0, 16.0, 120.0, 32.0));
-        let host = button(&games_page, Key::Host, sel!(host:), rect(MID - 144.0, 16.0, 120.0, 32.0));
+        let join = button(&map_view, Key::Join, sel!(join:), rect(MID - 144.0, 16.0, 120.0, 32.0));
 
         // Lobby.
         let lobby_page = page();
@@ -779,6 +878,9 @@ impl Launcher {
         room_map.setTextColor(Some(&NSColor::secondaryLabelColor()));
         let not_in = wrapping(&lobby_page, rect(24.0, H - 140.0, MID - 48.0, 60.0));
         not_in.setStringValue(&NSString::from_str(t(Key::NotInGame)));
+        let room_said = wrapping(&lobby_page, rect(24.0, 58.0, MID - 48.0, 44.0));
+        room_said.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+        room_said.setTextColor(Some(&NSColor::systemBlueColor()));
         let start = button(&lobby_page, Key::Start, sel!(start:), rect(MID - 144.0, 16.0, 120.0, 32.0));
         let leave = button(&lobby_page, Key::Leave, sel!(leave:), rect(MID - 272.0, 16.0, 120.0, 32.0));
         let small = NSFont::systemFontOfSize(NSFont::smallSystemFontSize());
@@ -887,7 +989,13 @@ impl Launcher {
         line.setFrame(rect(0.0, 0.0, 1.0, FULL));
         line.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
         column.addSubview(&line);
-        let rooms = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(14.0, FULL - 76.0, CHAT - 30.0, 28.0), false);
+        // SAFETY: the target outlives the box.
+        let in_game = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(t(Key::ChatInGame)), Some(self), Some(sel!(chatInGame:)), mtm) };
+        in_game.setFrame(rect(16.0, FULL - 66.0, CHAT - 32.0, 22.0));
+        in_game.setState(self.ivars().settings.borrow().chat_in_game as NSInteger);
+        in_game.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        column.addSubview(&in_game);
+        let rooms = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(14.0, FULL - 100.0, CHAT - 30.0, 28.0), false);
         rooms.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         // SAFETY: the target outlives the pop-up.
         unsafe {
@@ -896,7 +1004,7 @@ impl Launcher {
         }
         column.addSubview(&rooms);
         let log_scroll = NSTextView::scrollableTextView(mtm);
-        log_scroll.setFrame(rect(16.0, 52.0, CHAT - 32.0, FULL - 136.0));
+        log_scroll.setFrame(rect(16.0, 52.0, CHAT - 32.0, FULL - 160.0));
         log_scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
         log_scroll.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
         let log = log_scroll.documentView().unwrap().downcast::<NSTextView>().expect("a text view");
@@ -925,8 +1033,10 @@ impl Launcher {
         if !iv.settings.borrow().hide.is_empty() {
             iv.filters.get().unwrap().setTitle(&NSString::from_str(&common::filters_title(true)));
         }
-        let _ = (iv.games.set(games), iv.join.set(join), iv.maps.set(maps), iv.map_about.set(map_about), iv.host.set(host));
-        let _ = (iv.room.set(room), iv.room_map.set(room_map), iv.not_in.set(not_in), iv.start.set(start), iv.leave.set(leave));
+        let _ = (iv.games.set(games), iv.join.set(join), iv.host.set(host), iv.quick.set(quick), iv.browse.set(browse), iv.grid.set(grid), iv.no_maps.set(no_maps));
+        let _ = (iv.map_view.set(map_view), iv.map_title.set(map_title), iv.map_facts.set(map_facts), iv.map_text.set(map_text), iv.map_image.set(map_image));
+        let _ = (iv.quick_about.set(quick_about), iv.host_about.set(host_about), iv.map_said.set(map_said), iv.map_games.set(map_games));
+        let _ = (iv.room.set(room), iv.room_map.set(room_map), iv.not_in.set(not_in), iv.room_said.set(room_said), iv.start.set(start), iv.leave.set(leave));
         *iv.rows.borrow_mut() = rows;
         let _ = (iv.path.set(path), iv.status.set(status), iv.play.set(play));
         let _ = (iv.chat_column.set(column), iv.chat_rooms.set(rooms), iv.chat_log.set(log), iv.chat.set(chat), iv.say.set(say));
@@ -1023,12 +1133,7 @@ impl Launcher {
         if is(&iv.report_table) {
             return iv.reports.borrow().get(row).map(|r| r.title.clone());
         }
-        let text = if is(&iv.games) {
-            common::game_cell(iv.game_list.borrow().get(row)?, &col)
-        } else {
-            common::map_cell(iv.map_list.borrow().get(row)?, &col, &iv.all_games.borrow())
-        };
-        Some(text)
+        Some(common::game_cell(iv.game_list.borrow().get(row)?, &col))
     }
 
     /// A slot's choice sent: `what` (team, color, race, handicap), the
@@ -1087,14 +1192,12 @@ impl Launcher {
         // An answer with no maps changes no list: its line said still.
         let answered = v.maps_answered != iv.maps_answered.replace(v.maps_answered);
         if maps_changed || games_changed || answered {
-            let maps = iv.maps.get().unwrap();
-            let chosen = usize::try_from(maps.selectedRow()).ok().and_then(|i| iv.map_list.borrow().get(i).map(|m| m.post.clone()));
             *iv.map_list.borrow_mut() = v.maps.clone();
             *iv.all_games.borrow_mut() = v.games.clone();
-            maps.reloadData();
-            select(maps, chosen.and_then(|c| v.maps.iter().position(|m| m.post == c)));
-            self.about_map();
+            self.draw_cards();
         }
+        self.draw_pictures();
+        self.draw_map(&v);
         self.draw_map_games(&v);
 
         self.buttons(&v);
@@ -1102,6 +1205,7 @@ impl Launcher {
         self.draw_rooms(&v);
         self.draw_chat(&v);
         set(iv.said.get().unwrap(), &v.said);
+        set(iv.room_said.get().unwrap(), if v.joined.is_some() { &v.said } else { "" });
         let (line, button) = iv.update.get().unwrap();
         let text = v.update.text();
         set(line, &text);
@@ -1114,12 +1218,13 @@ impl Launcher {
     /// Join (Leave), Host, Start: whether they can.
     fn buttons(&self, v: &crate::lobby::View) {
         let iv = self.ivars();
-        let b = common::buttons(v, iv.games.get().unwrap().selectedRow() >= 0, !iv.game_list.borrow().is_empty(), iv.maps.get().unwrap().selectedRow() >= 0);
+        let b = common::buttons(v, iv.games.get().unwrap().selectedRow() >= 0, !iv.game_list.borrow().is_empty(), self.chosen_map().is_some());
         let join = iv.join.get().unwrap();
         join.setTitle(&NSString::from_str(b.join));
         join.setEnabled(b.join_enabled);
         join.setHidden(!b.join_shown);
         iv.host.get().unwrap().setEnabled(b.host_enabled);
+        iv.quick.get().unwrap().setEnabled(b.quick_enabled);
         iv.start.get().unwrap().setEnabled(b.start_enabled);
         iv.leave.get().unwrap().setHidden(!b.leave_shown);
         iv.games.get().unwrap().setEnabled(b.games_enabled);
@@ -1187,10 +1292,158 @@ impl Launcher {
         }
     }
 
+    /// The map chosen (its page shown), as listed.
+    fn chosen_map(&self) -> Option<SiteMap> {
+        let iv = self.ivars();
+        let post = iv.chosen.borrow().clone()?;
+        iv.map_list.borrow().iter().find(|m| m.post == post).cloned()
+    }
+
+    /// A map's page shown (none: the maps).
+    fn choose_map(&self, post: Option<String>) {
+        let iv = self.ivars();
+        *iv.chosen.borrow_mut() = post.clone();
+        *iv.map_image_of.borrow_mut() = None;
+        iv.map_view.get().unwrap().setHidden(post.is_none());
+        iv.browse.get().unwrap().setHidden(post.is_some());
+        let v = iv.lobby.get().unwrap().view();
+        self.draw_map(&v);
+        self.draw_map_games(&v);
+        self.buttons(&v);
+        self.draw_rooms(&v);
+    }
+
+    /// Play (`quick`) or Host: the chosen map's lobby.
+    fn host_chosen(&self, quick: bool) {
+        if let Some(m) = self.chosen_map() {
+            let (dir, play) = lobby_game();
+            self.ivars().lobby.get().unwrap().host(&m.file, quick, dir, play);
+        }
+    }
+
+    /// The maps' cards made again (the list or its games changed), three
+    /// in a row, the first at the top; with none, why.
+    fn draw_cards(&self) {
+        let iv = self.ivars();
+        let mtm = self.mtm();
+        let cards = common::cards(&iv.map_list.borrow(), &iv.all_games.borrow());
+        let asked = common::Asked {
+            words: !iv.search.get().unwrap().stringValue().to_string().trim().is_empty(),
+            filtered: iv.players.get().unwrap().indexOfSelectedItem() > 0 || iv.layout.get().unwrap().indexOfSelectedItem() > 0 || !iv.settings.borrow().hide.is_empty(),
+            hosted: iv.hosted.get().unwrap().state() != 0,
+        };
+        iv.no_maps.get().unwrap().setStringValue(&NSString::from_str(&common::no_maps(cards.len(), iv.maps_answered.get() > 0, &asked)));
+        if *iv.cards_drawn.borrow() == cards {
+            return;
+        }
+        *iv.cards_drawn.borrow_mut() = cards.clone();
+        let grid = iv.grid.get().unwrap();
+        let width = grid.contentSize().width;
+        let rows = cards.len().div_ceil(3);
+        let height = (rows as f64 * (CARD_H + CARD_GAP)).max(grid.contentSize().height);
+        let doc = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, width, height));
+        let small = NSFont::systemFontOfSize(NSFont::smallSystemFontSize());
+        let mut views = Vec::new();
+        for (i, c) in cards.iter().enumerate() {
+            let x = (i % 3) as f64 * (CARD_W + CARD_GAP);
+            let y = height - (i / 3 + 1) as f64 * (CARD_H + CARD_GAP) + CARD_GAP;
+            let back = NSBox::new(mtm);
+            back.setBoxType(NSBoxType::Custom);
+            back.setBorderWidth(0.0);
+            back.setCornerRadius(10.0);
+            back.setFillColor(&NSColor::quaternaryLabelColor());
+            back.setFrame(rect(x, y, CARD_W, CARD_H));
+            doc.addSubview(&back);
+            // SAFETY: the target outlives the button (the application's delegate).
+            let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(&c.title), Some(self), Some(sel!(pickCard:)), mtm) };
+            b.setBordered(false);
+            b.setTag(i as NSInteger);
+            b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageAbove);
+            b.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
+            b.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+            b.setFrame(rect(x + 6.0, y + 26.0, CARD_W - 12.0, CARD_H - 32.0));
+            b.setToolTip(Some(&NSString::from_str(&c.title)));
+            doc.addSubview(&b);
+            let sub = NSTextField::labelWithString(&NSString::from_str(&c.sub), mtm);
+            sub.setFrame(rect(x + 8.0, y + 8.0, CARD_W - 16.0, 16.0));
+            sub.setFont(Some(&small));
+            sub.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            sub.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+            sub.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            doc.addSubview(&sub);
+            let badge = NSTextField::labelWithString(&NSString::from_str(&common::badge(c)), mtm);
+            badge.setFrame(rect(x + 10.0, y + CARD_H - 26.0, CARD_W - 20.0, 18.0));
+            badge.setFont(Some(&NSFont::boldSystemFontOfSize(12.0)));
+            badge.setDrawsBackground(true);
+            badge.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(0.0, 0.55)));
+            badge.setTextColor(Some(&NSColor::whiteColor()));
+            badge.sizeToFit();
+            doc.addSubview(&badge);
+            views.push(CardView { button: b, picture: c.picture.clone(), shown: false });
+        }
+        grid.setDocumentView(Some(&doc));
+        // The first row in view.
+        doc.scrollPoint(NSPoint::new(0.0, height));
+        *iv.cards.borrow_mut() = views;
+        self.draw_pictures();
+    }
+
+    /// The pictures come: each card's put on it, the map's page's.
+    fn draw_pictures(&self) {
+        let iv = self.ivars();
+        let lobby = iv.lobby.get().unwrap();
+        for c in iv.cards.borrow_mut().iter_mut().filter(|c| !c.shown) {
+            if let Some(img) = lobby.picture(&c.picture).and_then(|p| ns_image(&p)) {
+                img.setSize(NSSize::new(CARD_W - 12.0, CARD_W - 12.0));
+                c.button.setImage(Some(&img));
+                c.shown = true;
+            }
+        }
+        if let Some(m) = self.chosen_map()
+            && iv.map_image_of.borrow().as_deref() != Some(m.preview.as_str())
+        {
+            let img = lobby.picture(&m.preview).and_then(|p| ns_image(&p));
+            if img.is_some() || m.preview.is_empty() {
+                *iv.map_image_of.borrow_mut() = Some(m.preview.clone());
+            }
+            iv.map_image.get().unwrap().setImage(img.as_deref());
+        }
+    }
+
+    /// The chosen map's page: its words; what's going on.
+    fn draw_map(&self, v: &crate::lobby::View) {
+        let iv = self.ivars();
+        let Some(m) = self.chosen_map() else {
+            // Gone from the list (searched away): the maps again.
+            if iv.chosen.borrow().is_some() && !v.maps.is_empty() && !v.maps.iter().any(|m| Some(&m.post) == iv.chosen.borrow().as_ref()) {
+                *iv.chosen.borrow_mut() = None;
+                iv.map_view.get().unwrap().setHidden(true);
+                iv.browse.get().unwrap().setHidden(false);
+            }
+            return;
+        };
+        let games = v.games.iter().filter(|g| g.post == m.post).count();
+        let p = common::map_page(&m, games);
+        let set = |f: &OnceCell<Retained<NSTextField>>, s: &str| {
+            let f = f.get().unwrap();
+            if f.stringValue().to_string() != s {
+                f.setStringValue(&NSString::from_str(s));
+            }
+        };
+        set(&iv.map_title, &p.title);
+        set(&iv.map_facts, &p.facts);
+        set(&iv.map_text, &p.description);
+        set(&iv.quick_about, &p.quick_about);
+        set(&iv.host_about, &p.host_about);
+        set(&iv.map_games, &p.games_said);
+        set(&iv.map_said, &v.said);
+        self.draw_pictures();
+    }
+
     /// The chosen map's games (the joined one's chosen).
     fn draw_map_games(&self, v: &crate::lobby::View) {
         let iv = self.ivars();
-        let post = usize::try_from(iv.maps.get().unwrap().selectedRow()).ok().and_then(|r| iv.map_list.borrow().get(r).map(|m| m.post.clone()));
+        let post = iv.chosen.borrow().clone();
         let games = iv.games.get().unwrap();
         let chosen = usize::try_from(games.selectedRow()).ok().and_then(|i| iv.game_list.borrow().get(i).map(|g| g.id.clone()));
         let (list, at) = common::map_games(v, post.as_deref(), chosen.as_deref());
@@ -1201,26 +1454,12 @@ impl Launcher {
         select(games, at);
     }
 
-    /// The chosen map: its name, type, players, description.
-    fn about_map(&self) {
-        let iv = self.ivars();
-        let row = usize::try_from(iv.maps.get().unwrap().selectedRow()).ok();
-        let chosen = row.and_then(|r| iv.map_list.borrow().get(r).cloned());
-        let asked = common::Asked {
-            words: !iv.search.get().unwrap().stringValue().to_string().trim().is_empty(),
-            filtered: iv.players.get().unwrap().indexOfSelectedItem() > 0 || iv.layout.get().unwrap().indexOfSelectedItem() > 0 || !iv.settings.borrow().hide.is_empty(),
-            hosted: iv.hosted.get().unwrap().state() != 0,
-        };
-        let text = common::about_map(chosen.as_ref(), iv.map_list.borrow().len(), iv.maps_answered.get() > 0, &asked);
-        iv.map_about.get().unwrap().setStringValue(&NSString::from_str(&text));
-    }
-
     /// The chat's rooms offered: everyone's; the map's (the joined game's,
     /// else the one chosen in Maps); the joined game's. The game's shown
     /// when it's joined; one gone: everyone's.
     fn draw_rooms(&self, v: &crate::lobby::View) {
         let iv = self.ivars();
-        let chosen = usize::try_from(iv.maps.get().unwrap().selectedRow()).ok().and_then(|r| iv.map_list.borrow().get(r).cloned());
+        let chosen = self.chosen_map();
         let r = common::rooms(v, chosen.as_ref(), &iv.room_ids.borrow());
         items(iv.chat_rooms.get().unwrap(), &r.titles, Some(r.shown), self.mtm());
         *iv.room_ids.borrow_mut() = r.ids.clone();
@@ -1422,6 +1661,15 @@ impl crate::drive::Window for Launcher {
     }
 
     fn shot(&self, file: &std::path::Path) -> Result<(), String> {
+        // The window as it's on the screen (the window server's: the
+        // labels' text too, which caching the views leaves out), else the
+        // views drawn.
+        if let Some(w) = self.ivars().window.get()
+            && std::process::Command::new("screencapture").args(["-x", "-o", &format!("-l{}", w.windowNumber())]).arg(file).status().is_ok_and(|s| s.success())
+            && file.exists()
+        {
+            return Ok(());
+        }
         let v = self.ivars().window.get().and_then(|w| w.contentView()).ok_or("no window")?;
         let rep = v.bitmapImageRepForCachingDisplayInRect(v.bounds()).ok_or("no picture")?;
         v.cacheDisplayInRect_toBitmapImageRep(v.bounds(), &rep);

@@ -132,6 +132,40 @@ struct Row {
     whos: RefCell<Vec<Who>>,
 }
 
+/// A map's card: its picture (the path, whether it's shown).
+struct CardView {
+    picture: gtk::Picture,
+    path: String,
+    shown: bool,
+}
+
+/// The cards' pictures' side, the map's page's.
+const CARD_PICTURE: i32 = 150;
+const MAP_PICTURE: i32 = 176;
+
+/// A picture of the lobby's as a texture: its middle square (as the site's
+/// cards crop theirs).
+fn texture(p: &crate::lobby::Image) -> gtk::gdk::Texture {
+    let side = p.width.min(p.height);
+    let (x0, y0) = ((p.width - side) / 2, (p.height - side) / 2);
+    let mut px = Vec::with_capacity((side * side * 4) as usize);
+    for y in y0..y0 + side {
+        let at = ((y * p.width + x0) * 4) as usize;
+        px.extend_from_slice(&p.rgba[at..at + side as usize * 4]);
+    }
+    let bytes = gtk::glib::Bytes::from_owned(px);
+    gtk::gdk::MemoryTexture::new(side as i32, side as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &bytes, side as usize * 4).upcast()
+}
+
+/// The cards', the badge's, the pictures' and what's going on's looks.
+const CSS: &str = "
+.card { border-radius: 10px; padding: 6px; background: alpha(currentColor, 0.06); }
+.card:hover { background: alpha(currentColor, 0.12); }
+.picture { border-radius: 8px; background: alpha(currentColor, 0.10); }
+.badge { background: rgba(0, 0, 0, 0.55); color: white; border-radius: 5px; padding: 1px 6px; font-weight: bold; font-size: smaller; }
+.going-on { font-weight: bold; color: @theme_selected_bg_color; }
+";
+
 struct Ui {
     window: gtk::ApplicationWindow,
     columns: gtk::Box,
@@ -161,14 +195,32 @@ struct Ui {
     hide: gtk::DropDown,
     hidden_said: gtk::Label,
     tag_names: RefCell<Vec<String>>,
-    maps: Table,
     map_list: RefCell<Vec<SiteMap>>,
     all_games: RefCell<Vec<Hosted>>,
     maps_answered: Cell<u64>,
-    map_about: gtk::Label,
+    /// The maps' list (search, filters, cards) and a map's page: one shown.
+    browse: gtk::Box,
+    grid: gtk::FlowBox,
+    no_maps: gtk::Label,
+    cards: RefCell<Vec<CardView>>,
+    cards_drawn: RefCell<Vec<common::Card>>,
+    /// The map chosen (its post): its page shown.
+    chosen: RefCell<Option<String>>,
+    map_view: gtk::Box,
+    map_title: gtk::Label,
+    map_facts: gtk::Label,
+    map_text: gtk::Label,
+    map_image: gtk::Picture,
+    /// The picture the map's page shows (its path), none yet.
+    map_image_of: RefCell<Option<String>>,
+    quick_about: gtk::Label,
+    host_about: gtk::Label,
+    map_said: gtk::Label,
+    map_games: gtk::Label,
     games: Table,
     game_list: RefCell<Vec<Hosted>>,
     join: gtk::Button,
+    quick: gtk::Button,
     host: gtk::Button,
     // Lobby.
     room: gtk::Label,
@@ -255,12 +307,103 @@ impl Ui {
         self.lobby.ask_maps(q);
     }
 
+    /// The map chosen (its page shown), as listed.
     fn chosen_map(&self) -> Option<SiteMap> {
-        self.maps.chosen().and_then(|i| self.map_list.borrow().get(i).cloned())
+        let post = self.chosen.borrow().clone()?;
+        self.map_list.borrow().iter().find(|m| m.post == post).cloned()
+    }
+
+    /// A map's page shown (none: the maps).
+    fn choose_map(&self, post: Option<String>) {
+        *self.chosen.borrow_mut() = post.clone();
+        *self.map_image_of.borrow_mut() = None;
+        self.map_view.set_visible(post.is_some());
+        self.browse.set_visible(post.is_none());
+        self.draw_map(&self.lobby.view());
+    }
+
+    /// Play (`quick`) or Host: the chosen map's lobby.
+    fn host_chosen(&self, quick: bool) {
+        if let Some(m) = self.chosen_map() {
+            let (dir, play) = lobby_game();
+            self.lobby.host(&m.file, quick, dir, play);
+        }
+    }
+
+    /// The maps' cards made again (the list or its games changed), three
+    /// in a row; with none, why.
+    fn draw_cards(self: &Rc<Self>) {
+        let cards = common::cards(&self.map_list.borrow(), &self.all_games.borrow());
+        let asked = common::Asked {
+            words: !self.search.text().trim().is_empty(),
+            filtered: chosen(&self.players).unwrap_or(0) > 0 || chosen(&self.layout).unwrap_or(0) > 0 || !self.settings.borrow().hide.is_empty(),
+            hosted: self.hosted.is_active(),
+        };
+        let none = common::no_maps(cards.len(), self.maps_answered.get() > 0, &asked);
+        self.no_maps.set_text(&none);
+        self.no_maps.set_visible(!none.is_empty());
+        if *self.cards_drawn.borrow() == cards {
+            return;
+        }
+        *self.cards_drawn.borrow_mut() = cards.clone();
+        while let Some(c) = self.grid.first_child() {
+            self.grid.remove(&c);
+        }
+        let mut views = Vec::new();
+        for c in &cards {
+            let picture = gtk::Picture::builder().can_shrink(true).width_request(CARD_PICTURE).height_request(CARD_PICTURE).build();
+            let over = gtk::Overlay::builder().child(&picture).halign(gtk::Align::Center).overflow(gtk::Overflow::Hidden).build();
+            over.add_css_class("picture");
+            let badge = gtk::Label::builder().label(common::badge(c)).halign(gtk::Align::Start).valign(gtk::Align::Start).margin_start(6).margin_top(6).build();
+            badge.add_css_class("badge");
+            over.add_overlay(&badge);
+            // The words as wide as the picture at most (cut).
+            let title = gtk::Label::builder().label(&c.title).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).build();
+            title.add_css_class("heading");
+            let sub = gtk::Label::builder().label(&c.sub).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).build();
+            sub.add_css_class("dim-label");
+            sub.add_css_class("caption");
+            let inside = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+            inside.append(&over);
+            inside.append(&title);
+            inside.append(&sub);
+            // Its name the title (the tooltip: drive.rs presses it by it).
+            let b = gtk::Button::builder().child(&inside).has_frame(false).tooltip_text(&c.title).halign(gtk::Align::Center).build();
+            b.add_css_class("card");
+            let (u, post) = (Rc::downgrade(self), c.post.clone());
+            b.connect_clicked(move |_| {
+                if let Some(u) = u.upgrade() {
+                    u.choose_map(Some(post.clone()));
+                }
+            });
+            self.grid.insert(&b, -1);
+            views.push(CardView { picture, path: c.picture.clone(), shown: false });
+        }
+        *self.cards.borrow_mut() = views;
+        self.draw_pictures();
+    }
+
+    /// The pictures come: each card's put on it, the map's page's.
+    fn draw_pictures(&self) {
+        for c in self.cards.borrow_mut().iter_mut().filter(|c| !c.shown) {
+            if let Some(p) = self.lobby.picture(&c.path) {
+                c.picture.set_paintable(Some(&texture(&p)));
+                c.shown = true;
+            }
+        }
+        if let Some(m) = self.chosen_map()
+            && self.map_image_of.borrow().as_deref() != Some(m.preview.as_str())
+        {
+            let p = self.lobby.picture(&m.preview);
+            if p.is_some() || m.preview.is_empty() {
+                *self.map_image_of.borrow_mut() = Some(m.preview.clone());
+            }
+            self.map_image.set_paintable(p.map(|p| texture(&p)).as_ref());
+        }
     }
 
     /// The lobby as it is now, if it changed.
-    fn draw(&self) {
+    fn draw(self: &Rc<Self>) {
         let v = self.lobby.view();
         if v.version == self.drawn.get() && v.version != 0 {
             return;
@@ -276,12 +419,11 @@ impl Ui {
         let maps_changed = *self.map_list.borrow() != v.maps || *self.all_games.borrow() != v.games;
         let answered = v.maps_answered != self.maps_answered.replace(v.maps_answered);
         if maps_changed || answered {
-            let chosen = self.chosen_map().map(|m| m.post);
             *self.map_list.borrow_mut() = v.maps.clone();
             *self.all_games.borrow_mut() = v.games.clone();
-            let cells = v.maps.iter().map(|m| common::MAP_COLUMNS.iter().map(|(c, ..)| common::map_cell(m, c, &v.games)).collect()).collect();
-            self.maps.set(cells, chosen.and_then(|c| v.maps.iter().position(|m| m.post == c)));
+            self.draw_cards();
         }
+        self.draw_pictures();
         self.draw_map(&v);
         self.draw_room(v.room.as_ref());
         self.draw_chat(&v);
@@ -295,16 +437,38 @@ impl Ui {
         self.drawing.set(was);
     }
 
-    /// The chosen map: its words, its games, the buttons, the chat's rooms.
+    /// The chosen map's page: its words, what's going on, its games; the
+    /// buttons, the chat's rooms.
     fn draw_map(&self, v: &crate::lobby::View) {
         let was = self.drawing.replace(true);
         let map = self.chosen_map();
-        let asked = common::Asked {
-            words: !self.search.text().trim().is_empty(),
-            filtered: chosen(&self.players).unwrap_or(0) > 0 || chosen(&self.layout).unwrap_or(0) > 0 || !self.settings.borrow().hide.is_empty(),
-            hosted: self.hosted.is_active(),
-        };
-        self.map_about.set_text(&common::about_map(map.as_ref(), self.map_list.borrow().len(), self.maps_answered.get() > 0, &asked));
+        match &map {
+            Some(m) => {
+                let games = v.games.iter().filter(|g| g.post == m.post).count();
+                let p = common::map_page(m, games);
+                let set = |l: &gtk::Label, s: &str| {
+                    if l.text() != s {
+                        l.set_text(s);
+                    }
+                };
+                set(&self.map_title, &p.title);
+                set(&self.map_facts, &p.facts);
+                set(&self.map_text, &p.description);
+                set(&self.quick_about, &p.quick_about);
+                set(&self.host_about, &p.host_about);
+                set(&self.map_games, &p.games_said);
+                set(&self.map_said, &v.said);
+                self.map_said.set_visible(!v.said.is_empty());
+                self.draw_pictures();
+            }
+            // Gone from the list (searched away): the maps again.
+            None if self.chosen.borrow().is_some() && !v.maps.is_empty() => {
+                *self.chosen.borrow_mut() = None;
+                self.map_view.set_visible(false);
+                self.browse.set_visible(true);
+            }
+            None => {}
+        }
         let chosen_game = self.games.chosen().and_then(|i| self.game_list.borrow().get(i).map(|g| g.id.clone()));
         let (list, at) = common::map_games(v, map.as_ref().map(|m| m.post.as_str()), chosen_game.as_deref());
         if *self.game_list.borrow() != list {
@@ -319,11 +483,12 @@ impl Ui {
     }
 
     fn buttons(&self, v: &crate::lobby::View) {
-        let b = common::buttons(v, self.games.chosen().is_some(), !self.game_list.borrow().is_empty(), self.maps.chosen().is_some());
+        let b = common::buttons(v, self.games.chosen().is_some(), !self.game_list.borrow().is_empty(), self.chosen_map().is_some());
         self.join.set_label(b.join);
         self.join.set_sensitive(b.join_enabled);
         self.join.set_visible(b.join_shown);
         self.host.set_sensitive(b.host_enabled);
+        self.quick.set_sensitive(b.quick_enabled);
         self.start.set_sensitive(b.start_enabled);
         self.leave.set_visible(b.leave_shown);
         self.games.view.set_sensitive(b.games_enabled);
@@ -574,9 +739,13 @@ fn build(app: &gtk::Application) {
     side.append(&said);
     let side_scroll = scrolling(&side);
     side_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
-    // The strip over the side and the pages, then those side by side.
+    // Over the side and the pages the header; those side by side; under
+    // them the strip: the version, its update.
+    let header = gtk::Label::builder().label(t(Key::Header)).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).margin_top(10).margin_bottom(10).margin_start(18).margin_end(24).build();
+    header.add_css_class("heading");
     let bar = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).margin_top(6).margin_bottom(6).margin_start(18).margin_end(24).build();
-    let version = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+    let version = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+    version.add_css_class("dim-label");
     let update = gtk::Button::with_label(t(Key::UpdateCheck));
     bar.append(&version);
     bar.append(&update);
@@ -584,17 +753,25 @@ fn build(app: &gtk::Application) {
     both.append(&side_scroll);
     both.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     let left = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    left.append(&bar);
+    left.append(&header);
     left.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     left.append(&both);
+    left.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    left.append(&bar);
 
     // The pages.
     let pages = gtk::Stack::builder().hexpand(true).build();
     pages.set_transition_type(gtk::StackTransitionType::None);
 
-    // Games: the site's maps (searched, filtered, the hosted only), the chosen one's games.
+    // Games: the site's maps (searched, filtered, the hosted only) as
+    // cards; a map's page: Play, Host, its games to join.
+    let css = gtk::CssProvider::new();
+    css.load_from_data(CSS);
+    gtk::style_context_add_provider_for_display(&gtk::prelude::WidgetExt::display(&window), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     let games_page = page_box();
-    games_page.append(&heading(Page::Games.title()));
+    let browse = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).vexpand(true).build();
+    games_page.append(&browse);
+    browse.append(&heading(Page::Games.title()));
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let search = gtk::SearchEntry::builder().placeholder_text(t(Key::SearchMaps)).width_chars(6).max_width_chars(26).hexpand(true).build();
     let filters = gtk::Button::with_label(t(Key::Filters));
@@ -602,8 +779,9 @@ fn build(app: &gtk::Application) {
     bar.append(&search);
     bar.append(&filters);
     bar.append(&hosted);
-    bar.append(&gtk::Label::new(Some(t(Key::HostedOnly))));
-    games_page.append(&bar);
+    // Cut, not the page wider, in a narrow window.
+    bar.append(&gtk::Label::builder().label(t(Key::HostedOnly)).ellipsize(gtk::pango::EllipsizeMode::End).build());
+    browse.append(&bar);
     let filter_row = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).visible(false).build();
     let choices = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let players = drop_down(&common::players_items());
@@ -620,24 +798,61 @@ fn build(app: &gtk::Application) {
     hiding.append(&hidden_said);
     filter_row.append(&choices);
     filter_row.append(&hiding);
-    games_page.append(&filter_row);
-    let maps = Table::new(&common::MAP_COLUMNS);
-    games_page.append(&maps.scrolled());
-    let map_about = gtk::Label::builder().xalign(0.0).wrap(true).lines(3).ellipsize(gtk::pango::EllipsizeMode::End).selectable(true).build();
-    map_about.add_css_class("dim-label");
-    games_page.append(&map_about);
+    browse.append(&filter_row);
+    let no_maps = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).build();
+    no_maps.add_css_class("dim-label");
+    browse.append(&no_maps);
+    // The cards: three in a row, fewer in a narrow window (made as the
+    // maps come).
+    let cards_grid = gtk::FlowBox::builder().homogeneous(true).min_children_per_line(1).max_children_per_line(3).selection_mode(gtk::SelectionMode::None).row_spacing(12).column_spacing(12).valign(gtk::Align::Start).build();
+    browse.append(&gtk::ScrolledWindow::builder().child(&cards_grid).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build());
+
+    // A map's page: back, its name, what it is, its picture and
+    // description; Play, Host and what they do; what's going on; its
+    // games, Join.
+    let map_view = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).vexpand(true).visible(false).build();
+    games_page.append(&map_view);
+    let back = gtk::Button::builder().label(t(Key::Back)).halign(gtk::Align::Start).has_frame(false).build();
+    map_view.append(&back);
+    let map_title = heading("");
+    map_view.append(&map_title);
+    let map_facts = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+    map_facts.add_css_class("dim-label");
+    map_view.append(&map_facts);
+    let about = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    let map_image = gtk::Picture::builder().can_shrink(true).width_request(MAP_PICTURE).height_request(MAP_PICTURE).build();
+    let framed = gtk::Box::builder().valign(gtk::Align::Start).overflow(gtk::Overflow::Hidden).build();
+    framed.add_css_class("picture");
+    framed.append(&map_image);
+    let map_text = gtk::Label::builder().xalign(0.0).yalign(0.0).valign(gtk::Align::Start).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).lines(10).ellipsize(gtk::pango::EllipsizeMode::End).hexpand(true).width_chars(10).max_width_chars(60).selectable(true).build();
+    about.append(&framed);
+    about.append(&map_text);
+    map_view.append(&about);
+    let action = |key: Key, height: i32| {
+        let row = gtk::Box::builder().spacing(14).margin_top(4).build();
+        let b = gtk::Button::builder().label(t(key)).width_request(170).height_request(height).valign(gtk::Align::Center).build();
+        let l = gtk::Label::builder().xalign(0.0).wrap(true).hexpand(true).width_chars(10).max_width_chars(60).valign(gtk::Align::Center).build();
+        l.add_css_class("caption");
+        row.append(&b);
+        row.append(&l);
+        map_view.append(&row);
+        (b, l)
+    };
+    let (quick, quick_about) = action(Key::Play, 40);
+    quick.add_css_class("suggested-action");
+    let (host, host_about) = action(Key::Host, 34);
+    let map_said = gtk::Label::builder().xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).width_chars(10).max_width_chars(60).selectable(true).margin_top(6).build();
+    map_said.add_css_class("going-on");
+    map_view.append(&map_said);
+    let map_games = gtk::Label::builder().xalign(0.0).wrap(true).width_chars(10).build();
+    map_games.add_css_class("heading");
+    map_view.append(&map_games);
     let games = Table::new(&common::GAME_COLUMNS);
     let games_scroll = games.scrolled();
-    games_scroll.set_vexpand(false);
     games_scroll.set_height_request(130);
-    games_page.append(&games_scroll);
-    let buttons = gtk::Box::builder().spacing(10).halign(gtk::Align::End).build();
-    let join = gtk::Button::builder().label(t(Key::Join)).width_request(120).build();
-    let host = gtk::Button::builder().label(t(Key::Host)).width_request(120).build();
-    host.add_css_class("suggested-action");
-    buttons.append(&join);
-    buttons.append(&host);
-    games_page.append(&buttons);
+    map_view.append(&games_scroll);
+    let join = gtk::Button::builder().label(t(Key::Join)).width_request(120).halign(gtk::Align::End).build();
+    map_view.append(&join);
     pages.add_named(&scrolling(&games_page), Some(&format!("{:?}", Page::Games)));
 
     // Lobby: the joined game's name, its map (the countdown), a row a slot.
@@ -756,6 +971,12 @@ fn build(app: &gtk::Application) {
     let say = gtk::Button::with_label(t(Key::Say));
     line.append(&chat);
     line.append(&say);
+    // Over the rooms: whether the chat's beside the game (off: the game the whole window).
+    let in_game = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let chat_in_game = gtk::Switch::builder().valign(gtk::Align::Center).active(Settings::load().chat_in_game).build();
+    in_game.append(&chat_in_game);
+    in_game.append(&gtk::Label::builder().label(t(Key::ChatInGame)).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build());
+    chat_column.append(&in_game);
     chat_column.append(&chat_rooms);
     chat_column.append(&chat_scroll);
     chat_column.append(&line);
@@ -814,14 +1035,29 @@ fn build(app: &gtk::Application) {
         hide: hide.clone(),
         hidden_said,
         tag_names: RefCell::default(),
-        maps,
         map_list: RefCell::default(),
         all_games: RefCell::default(),
         maps_answered: Cell::new(0),
-        map_about,
+        browse,
+        grid: cards_grid,
+        no_maps,
+        cards: RefCell::default(),
+        cards_drawn: RefCell::default(),
+        chosen: RefCell::default(),
+        map_view,
+        map_title,
+        map_facts,
+        map_text,
+        map_image,
+        map_image_of: RefCell::default(),
+        quick_about,
+        host_about,
+        map_said,
+        map_games,
         games,
         game_list: RefCell::default(),
         join: join.clone(),
+        quick: quick.clone(),
         host: host.clone(),
         room,
         room_map,
@@ -924,11 +1160,15 @@ fn build(app: &gtk::Application) {
         }
     });
     let u = ui.clone();
-    ui.maps.selection.connect_selected_notify(move |_| {
-        if !u.drawing.get() {
-            u.draw_map(&u.lobby.view());
+    chat_in_game.connect_active_notify(move |s| {
+        let mut kept = u.settings.borrow_mut();
+        kept.chat_in_game = s.is_active();
+        if let Err(e) = kept.save() {
+            u.said.set_text(&e.to_string());
         }
     });
+    let u = ui.clone();
+    back.connect_clicked(move |_| u.choose_map(None));
     let u = ui.clone();
     ui.games.selection.connect_selected_notify(move |_| {
         if !u.drawing.get() {
@@ -951,12 +1191,9 @@ fn build(app: &gtk::Application) {
     ui.games.view.connect_activate(move |_, _| j2());
     join.connect_clicked(move |_| join_clicked());
     let u = ui.clone();
-    host.connect_clicked(move |_| {
-        if let Some(file) = u.chosen_map().map(|m| m.file) {
-            let (dir, play) = lobby_game();
-            u.lobby.host(&file, dir, play);
-        }
-    });
+    host.connect_clicked(move |_| u.host_chosen(false));
+    let u = ui.clone();
+    quick.connect_clicked(move |_| u.host_chosen(true));
     let u = ui.clone();
     start.connect_clicked(move |_| u.lobby.start_mine());
     let u = ui.clone();
@@ -1110,13 +1347,16 @@ fn start_game(ui: &Rc<Ui>, a: crate::game::Asked) {
     let scale = surface.scale_factor().max(1) as f64;
     let monitor = display.monitor_at_surface(&surface).map(|m| screen_size(&m));
     let (mw, mh) = monitor.unwrap_or((1920, 1080));
-    // Three quarters of the screen's height, the chat beside it within its width.
-    let (_, chat) = column_widths(mw);
-    let h = (((mh as f64 * 0.75).min((mw as f64 * 0.95 - (chat + 28) as f64) * 0.75) / 8.0).floor() * 8.0) as i32;
+    // Three quarters of the screen's height, the chat beside it within its
+    // width; without the chat (not wanted in the game) the game alone.
+    let with_chat = ui.settings.borrow().chat_in_game;
+    let chat = if with_chat { column_widths(mw).1 } else { 0 };
+    let beside = if with_chat { chat + 28 } else { 0 };
+    let h = (((mh as f64 * 0.75).min((mw as f64 * 0.95 - beside as f64) * 0.75) / 8.0).floor() * 8.0) as i32;
     let w = (h as f64 * 4.0 / 3.0).round() as i32;
     let mut child = ui.columns.first_child();
     while let Some(c) = child {
-        if c != *ui.chat_column.upcast_ref::<gtk::Widget>() {
+        if !with_chat || c != *ui.chat_column.upcast_ref::<gtk::Widget>() {
             c.set_visible(false);
         }
         child = c.next_sibling();
@@ -1126,7 +1366,7 @@ fn start_game(ui: &Rc<Ui>, a: crate::game::Asked) {
     ui.columns.prepend(&area);
     ui.chat_column.set_hexpand(true);
     window.set_resizable(false);
-    window.set_default_size(w + chat + 28, h);
+    window.set_default_size(w + beside, h);
     ui.chat_column.set_width_request(chat);
     input(&area);
     window.connect_is_active_notify(|w| wc3_run::win::host::embed_focused(w.is_active()));
@@ -1347,7 +1587,7 @@ impl Ui {
     }
 
     fn table(&self, v: &gtk::Widget) -> Option<&Table> {
-        [&self.maps, &self.games].into_iter().find(|t| t.view.upcast_ref::<gtk::Widget>() == v)
+        (self.games.view.upcast_ref::<gtk::Widget>() == v).then_some(&self.games)
     }
 }
 
@@ -1378,7 +1618,8 @@ impl crate::drive::Window for Ui {
                     c.value = if s.is_active() { "on" } else { "off" }.into();
                 } else if let Some(b) = v.downcast_ref::<gtk::Button>() {
                     c.kind = Kind::Button;
-                    c.name = b.label().map(|s| s.to_string()).unwrap_or_else(|| label(v));
+                    // A map's card: by its tooltip (its title).
+                    c.name = b.label().or_else(|| b.tooltip_text()).map(|s| s.to_string()).unwrap_or_else(|| label(v));
                 } else if let Some(e) = v.downcast_ref::<gtk::SearchEntry>() {
                     c.kind = Kind::Field;
                     c.name = e.property::<Option<String>>("placeholder-text").unwrap_or_default();

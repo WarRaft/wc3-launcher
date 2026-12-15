@@ -8,7 +8,7 @@
 pub struct Setting {
     pub key: &'static str,
     pub env: &'static str,
-    pub title: (&'static str, &'static str),
+    pub title: (&'static str, &'static str, &'static str),
     pub kind: Kind,
 }
 
@@ -17,7 +17,7 @@ pub enum Kind {
     Switch,
     /// Choices: their words and the value given; `""` is wc3-run's
     /// default (nothing given), the one chosen when none is kept.
-    Choice(&'static [(&'static str, &'static str, &'static str)]),
+    Choice(&'static [(&'static str, &'static str, &'static str, &'static str)]),
 }
 
 /// The settings, in the page's order.
@@ -25,38 +25,38 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "antialiasing",
         env: "WC3RUN_MSAA",
-        title: ("Antialiasing", "Сглаживание"),
-        kind: Kind::Choice(&[("Off", "Выкл.", "1"), ("2×", "2×", "2"), ("4×", "4×", ""), ("8×", "8×", "8")]),
+        title: ("Antialiasing", "Сглаживание", "抗锯齿"),
+        kind: Kind::Choice(&[("Off", "Выкл.", "关", "1"), ("2×", "2×", "2×", "2"), ("4×", "4×", "4×", ""), ("8×", "8×", "8×", "8")]),
     },
     Setting {
         key: "texture_filtering",
         env: "WC3RUN_ANISO",
-        title: ("Texture filtering", "Фильтрация текстур"),
-        kind: Kind::Choice(&[("Bilinear", "Билинейная", "1"), ("Anisotropic 4×", "Анизотропная 4×", "4"), ("Anisotropic 8×", "Анизотропная 8×", "8"), ("Anisotropic 16×", "Анизотропная 16×", "")]),
+        title: ("Texture filtering", "Фильтрация текстур", "纹理过滤"),
+        kind: Kind::Choice(&[("Bilinear", "Билинейная", "双线性", "1"), ("Anisotropic 4×", "Анизотропная 4×", "各向异性 4×", "4"), ("Anisotropic 8×", "Анизотропная 8×", "各向异性 8×", "8"), ("Anisotropic 16×", "Анизотропная 16×", "各向异性 16×", "")]),
     },
     Setting {
         key: "sharpness",
         env: "WC3RUN_SHARPEN",
-        title: ("Sharpening", "Повышение резкости"),
-        kind: Kind::Choice(&[("Off", "Выкл.", "0"), ("Low", "Низкое", "0.25"), ("Medium", "Среднее", ""), ("High", "Высокое", "0.75"), ("Highest", "Максимальное", "1")]),
+        title: ("Sharpening", "Повышение резкости", "锐化"),
+        kind: Kind::Choice(&[("Off", "Выкл.", "关", "0"), ("Low", "Низкое", "低", "0.25"), ("Medium", "Среднее", "中", ""), ("High", "Высокое", "高", "0.75"), ("Highest", "Максимальное", "最高", "1")]),
     },
-    Setting { key: "shadows", env: "WC3RUN_SHADOWS", title: ("Shadows from the sun", "Тени от солнца"), kind: Kind::Switch },
+    Setting { key: "shadows", env: "WC3RUN_SHADOWS", title: ("Shadows from the sun", "Тени от солнца", "阳光阴影"), kind: Kind::Switch },
     Setting {
         key: "shadow_strength",
         env: "WC3RUN_SHADOW_STRENGTH",
-        title: ("Shadow darkness", "Плотность теней"),
-        kind: Kind::Choice(&[("As the map sets", "Как задано в карте", ""), ("Light", "Светлые", "0.3"), ("Medium", "Средние", "0.5"), ("Dark", "Тёмные", "0.7")]),
+        title: ("Shadow darkness", "Плотность теней", "阴影浓度"),
+        kind: Kind::Choice(&[("As the map sets", "Как задано в карте", "按地图设定", ""), ("Light", "Светлые", "浅", "0.3"), ("Medium", "Средние", "中", "0.5"), ("Dark", "Тёмные", "深", "0.7")]),
     },
-    Setting { key: "contact_shadows", env: "WC3RUN_CONTACT", title: ("Contact shadows", "Контактные тени"), kind: Kind::Switch },
-    Setting { key: "ambient_occlusion", env: "WC3RUN_SSAO", title: ("Ambient occlusion", "Затенение окружения (SSAO)"), kind: Kind::Switch },
-    Setting { key: "reflections", env: "WC3RUN_REFLECTIONS", title: ("Reflections in water", "Отражения в воде"), kind: Kind::Switch },
-    Setting { key: "pixel_lights", env: "WC3RUN_PIXEL_LIGHTS", title: ("Per-pixel lighting", "Попиксельное освещение"), kind: Kind::Switch },
-    Setting { key: "smooth_foliage", env: "WC3RUN_A2C", title: ("Smooth foliage edges", "Сглаживание краёв листвы"), kind: Kind::Switch },
+    Setting { key: "contact_shadows", env: "WC3RUN_CONTACT", title: ("Contact shadows", "Контактные тени", "接触阴影"), kind: Kind::Switch },
+    Setting { key: "ambient_occlusion", env: "WC3RUN_SSAO", title: ("Ambient occlusion", "Затенение окружения (SSAO)", "环境光遮蔽 (SSAO)"), kind: Kind::Switch },
+    Setting { key: "reflections", env: "WC3RUN_REFLECTIONS", title: ("Reflections in water", "Отражения в воде", "水面反射"), kind: Kind::Switch },
+    Setting { key: "pixel_lights", env: "WC3RUN_PIXEL_LIGHTS", title: ("Per-pixel lighting", "Попиксельное освещение", "逐像素光照"), kind: Kind::Switch },
+    Setting { key: "smooth_foliage", env: "WC3RUN_A2C", title: ("Smooth foliage edges", "Сглаживание краёв листвы", "平滑树叶边缘"), kind: Kind::Switch },
 ];
 
-/// A pair of words in the system's language.
-pub fn words(w: (&'static str, &'static str)) -> &'static str {
-    if crate::text::russian() { w.1 } else { w.0 }
+/// Words in the interface's language (English, Russian, Chinese).
+pub fn words(w: (&'static str, &'static str, &'static str)) -> &'static str {
+    crate::text::pick(w.0, w.1, w.2)
 }
 
 impl Setting {
@@ -64,7 +64,7 @@ impl Setting {
     pub fn choices(&self) -> Vec<&'static str> {
         match self.kind {
             Kind::Switch => Vec::new(),
-            Kind::Choice(c) => c.iter().map(|&(en, ru, _)| words((en, ru))).collect(),
+            Kind::Choice(c) => c.iter().map(|&(en, ru, zh, _)| words((en, ru, zh))).collect(),
         }
     }
 
@@ -72,7 +72,7 @@ impl Setting {
     pub fn chosen(&self, kept: Option<&str>) -> usize {
         match self.kind {
             Kind::Switch => usize::from(kept != Some("0")),
-            Kind::Choice(c) => c.iter().position(|x| Some(x.2) == kept).or_else(|| c.iter().position(|x| x.2.is_empty())).unwrap_or(0),
+            Kind::Choice(c) => c.iter().position(|x| Some(x.3) == kept).or_else(|| c.iter().position(|x| x.3.is_empty())).unwrap_or(0),
         }
     }
 
@@ -81,7 +81,7 @@ impl Setting {
     pub fn value(&self, i: usize) -> Option<&'static str> {
         match self.kind {
             Kind::Switch => (i == 0).then_some("0"),
-            Kind::Choice(c) => c.get(i).map(|x| x.2).filter(|v| !v.is_empty()),
+            Kind::Choice(c) => c.get(i).map(|x| x.3).filter(|v| !v.is_empty()),
         }
     }
 }

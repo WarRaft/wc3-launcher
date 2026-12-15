@@ -53,28 +53,12 @@ pub fn filters_title(on: bool) -> String {
     format!("{}{}", t(Key::Filters), if on { " •" } else { "" })
 }
 
-/// The tables' columns: their id, title, width (points at 96 DPI).
-pub const MAP_COLUMNS: [(&str, Key, i32); 5] = [("map", Key::ColMap, 190), ("players", Key::ColPlayers, 60), ("type", Key::ColType, 100), ("games", Key::MenuGames, 50), ("author", Key::ColAuthor, 100)];
+/// The games table's columns: their id, title, width (points at 96 DPI).
 pub const GAME_COLUMNS: [(&str, Key, i32); 4] = [("game", Key::ColGame, 190), ("host", Key::ColHost, 110), ("players", Key::ColPlayers, 70), ("state", Key::ColState, 80)];
 
 /// A map's name as listed: its w3i's, else its post's title.
 pub fn map_name(m: &SiteMap) -> &str {
     if m.map_name.is_empty() { &m.title } else { &m.map_name }
-}
-
-/// A map's cell: `games` every game hosted now (its count of them).
-pub fn map_cell(m: &SiteMap, col: &str, games: &[Hosted]) -> String {
-    match col {
-        "map" => map_name(m).to_string(),
-        "type" => layout_name(&m.layout).to_string(),
-        "players" => m.players.to_string(),
-        "games" => match games.iter().filter(|g| g.post == m.post).count() {
-            0 => String::new(),
-            n => format!("● {n}"),
-        },
-        _ if m.author.is_empty() => m.poster.clone(),
-        _ => m.author.clone(),
-    }
 }
 
 pub fn game_cell(g: &Hosted, col: &str) -> String {
@@ -96,6 +80,88 @@ pub fn map_games(v: &View, post: Option<&str>, chosen: Option<&str>) -> (Vec<Hos
     (list, at)
 }
 
+/// A map's card in Games (as the site's Games page): its picture, the
+/// players it takes, its name, who made it and its type; the games hosted
+/// from it now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub post: String,
+    pub picture: String,
+    pub players: String,
+    pub title: String,
+    pub sub: String,
+    pub hosted: usize,
+}
+
+pub fn cards(maps: &[SiteMap], games: &[Hosted]) -> Vec<Card> {
+    maps.iter()
+        .map(|m| Card {
+            post: m.post.clone(),
+            picture: m.preview.clone(),
+            players: m.players.to_string(),
+            // The post's title, as the site's cards.
+            title: if m.title.is_empty() { map_name(m).to_string() } else { m.title.clone() },
+            sub: format!("{} · {}", if m.author.is_empty() { &m.poster } else { &m.author }, layout_name(&m.layout)),
+            hosted: games.iter().filter(|g| g.post == m.post).count(),
+        })
+        .collect()
+}
+
+/// A card's badge: the players, and the games hosted now if any.
+pub fn badge(c: &Card) -> String {
+    if c.hosted > 0 { format!("👤 {}   ● {}", c.players, c.hosted) } else { format!("👤 {}", c.players) }
+}
+
+/// A map's page: its name, what it is (who made it, type, players, size),
+/// its description; what Play and Host do; its games now said.
+pub struct MapPage {
+    pub title: String,
+    pub facts: String,
+    pub description: String,
+    pub quick_about: String,
+    pub host_about: String,
+    pub games_said: String,
+}
+
+pub fn map_page(m: &SiteMap, games: usize) -> MapPage {
+    let size = t(Key::Size).replace("{n}", &format!("{:.1}", m.size as f64 / (1 << 20) as f64));
+    let author = if m.author.is_empty() { &m.poster } else { &m.author };
+    MapPage {
+        title: if m.title.is_empty() { map_name(m).to_string() } else { m.title.clone() },
+        facts: format!("{author} · {} · {} · {size}", layout_name(&m.layout), t(Key::PlayersN).replace("{n}", &m.players.to_string())),
+        description: plain(&m.description),
+        quick_about: t(Key::QuickPlayAbout).replace("{n}", &m.players.to_string()),
+        host_about: t(Key::HostAbout).to_string(),
+        games_said: if games == 0 { t(Key::NoGamesOfMap).to_string() } else { t(Key::GamesOfMap).replace("{n}", &games.to_string()) },
+    }
+}
+
+/// A game's text as plain text: its colours (`|cAARRGGBB`, `|r`) taken
+/// out, its line breaks (`|n`) lines.
+pub fn plain(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('|') {
+        out += &rest[..i];
+        let after = &rest[i + 1..];
+        let mut c = after.chars();
+        match c.next().map(|c| c.to_ascii_lowercase()) {
+            Some('c') if after.len() >= 9 && after.is_char_boundary(9) && after[1..9].chars().all(|h| h.is_ascii_hexdigit()) => rest = &after[9..],
+            Some('r') => rest = &after[1..],
+            Some('n') => {
+                out.push('\n');
+                rest = &after[1..];
+            }
+            _ => {
+                out.push('|');
+                rest = after;
+            }
+        }
+    }
+    out += rest;
+    out.trim().to_string()
+}
+
 /// What's asked of the maps, for the words when none came.
 #[derive(Default)]
 pub struct Asked {
@@ -104,24 +170,20 @@ pub struct Asked {
     pub hosted: bool,
 }
 
-/// Under the maps: the chosen one (its name, file, size, description); with
-/// none listed, why (left out by what's asked, none hosted, none at all).
-pub fn about_map(chosen: Option<&SiteMap>, listed: usize, answered: bool, asked: &Asked) -> String {
-    match chosen {
-        Some(m) => {
-            let size = format!("{:.1} MB", m.size as f64 / (1 << 20) as f64);
-            format!("{} ({}, {size}) — {}", map_name(m), m.name, m.description.split_whitespace().collect::<Vec<_>>().join(" "))
-        }
-        None if listed == 0 && answered => t(if asked.hosted {
-            Key::NothingHosted
-        } else if asked.words || asked.filtered {
-            Key::NoMapsFound
-        } else {
-            Key::NoMaps
-        })
-        .to_string(),
-        None => String::new(),
+/// With no maps listed, why (left out by what's asked, none hosted, none
+/// at all); nothing while some are, or none answered yet.
+pub fn no_maps(listed: usize, answered: bool, asked: &Asked) -> String {
+    if listed > 0 || !answered {
+        return String::new();
     }
+    t(if asked.hosted {
+        Key::NothingHosted
+    } else if asked.words || asked.filtered {
+        Key::NoMapsFound
+    } else {
+        Key::NoMaps
+    })
+    .to_string()
 }
 
 /// What the buttons can do now.
@@ -131,6 +193,8 @@ pub struct Buttons {
     pub join_enabled: bool,
     pub join_shown: bool,
     pub host_enabled: bool,
+    /// Play (a quick game): while no game's joined.
+    pub quick_enabled: bool,
     pub start_enabled: bool,
     pub leave_shown: bool,
     /// The chosen map's games' table: chosen in only while none's joined.
@@ -145,7 +209,9 @@ pub fn buttons(v: &View, game_chosen: bool, games_listed: bool, map_chosen: bool
         join: t(if v.joined.is_some() { Key::Leave } else { Key::Join }),
         join_enabled: v.joined.is_some() || game_chosen,
         join_shown: v.joined.is_some() || games_listed,
-        host_enabled: v.user.is_some() && v.mine.is_none() && map_chosen,
+        // Not signed in: pressed, they say so.
+        host_enabled: v.mine.is_none() && v.joined.is_none() && map_chosen,
+        quick_enabled: v.joined.is_none() && map_chosen,
         start_enabled: v.room.as_ref().is_some_and(|r| r.owner && r.lobby == "open"),
         leave_shown: v.joined.is_some(),
         games_enabled: v.joined.is_none(),
@@ -432,6 +498,11 @@ mod tests {
         // Newly joined: the game's room shown, the others' new lines counted.
         assert_eq!(r.shown, 1);
         assert!(r.titles[0].ends_with("(3)"));
+    }
+
+    #[test]
+    fn game_text_made_plain() {
+        assert_eq!(plain("|cffff0000Red|r and|nnext |x"), "Red and\nnext |x");
     }
 
     #[test]

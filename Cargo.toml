@@ -23,6 +23,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 # The game in the window (game.rs): wc3-run in the launcher's process.
 wc3-run = { path = "../wc3-run" }
 env_logger = "0.11"
+# The maps' pictures (the site's previews: WebP, PNG, JPEG).
+image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg"] }
 log = "0.4"
 
 [target.'cfg(unix)'.dependencies]

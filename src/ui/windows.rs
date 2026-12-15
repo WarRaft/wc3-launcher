@@ -19,7 +19,7 @@ use std::cell::Cell;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontIndirectW, CreateSolidBrush, DeleteObject, FillRect, GetSysColor, GetSysColorBrush, HBRUSH, HDC, HFONT, InvalidateRect, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT};
+use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontIndirectW, CreateSolidBrush, DeleteObject, FillRect, GetSysColor, GetSysColorBrush, HBITMAP, HBRUSH, HDC, HFONT, InvalidateRect, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -33,8 +33,8 @@ use windows::core::{HSTRING, PCSTR, PCWSTR, PWSTR, w};
 /// The window's size, its columns' widths (96-DPI units).
 const W: i32 = 1200;
 const H: i32 = 720;
-/// The strip over the side and the pages: the version, its update; the
-/// window's height with it.
+/// The strip over the side and the pages: the header; the window's height
+/// with it.
 const BAR: i32 = 40;
 const FULL: i32 = H + BAR;
 const SIDE: i32 = 230;
@@ -52,7 +52,8 @@ const HOSTED: usize = 104;
 const PLAYERS: usize = 105;
 const LAYOUT: usize = 106;
 const HIDE: usize = 107;
-const MAPS: usize = 108;
+/// The maps' cards (a list view of icons).
+const CARDS: usize = 108;
 const GAMES: usize = 109;
 const JOIN: usize = 110;
 const HOST: usize = 111;
@@ -65,8 +66,11 @@ const CHAT_LINE: usize = 117;
 const SAY: usize = 118;
 const REPORTS: usize = 119;
 const UPDATE: usize = 122;
+const CHAT_IN_GAME: usize = 125;
 const SHOW_REPORT: usize = 120;
 const COPY_REPORT: usize = 121;
+const BACK: usize = 123;
+const QUICK: usize = 124;
 /// The graphics settings' controls: `GRAPHICS + setting` (graphics.rs).
 const GRAPHICS: usize = 300;
 /// A slot's pop-ups: `SLOTS + row * 5 + (who, team, color, race, handicap)`.
@@ -80,6 +84,17 @@ const ETCHED_HORZ: u32 = 0x10;
 const PATH_ELLIPSIS: u32 = 0x8000;
 /// `SS_ENDELLIPSIS`: a text cut at its end with "…".
 const END_ELLIPSIS: u32 = 0x4000;
+/// `SS_EDITCONTROL`: lines wrapped as an edit's (`SS_ENDELLIPSIS` would
+/// make it one line); `SS_BITMAP`: a picture.
+const EDIT_CONTROL: u32 = 0x2000;
+const SS_BITMAP: u32 = 0xE;
+
+/// A map's card: its picture's side, the cards' spacing (three in a row).
+const CARD: i32 = 150;
+const CARD_X: i32 = 172;
+const CARD_Y: i32 = 222;
+/// The map's page's picture.
+const PICTURE: i32 = 176;
 
 /// A slot's row: its colour (a label painted), its pop-ups.
 struct Row {
@@ -97,7 +112,7 @@ struct Ui {
     sign_in: HWND,
     menu: HWND,
     said: HWND,
-    /// The strip's line and button.
+    /// The version and its update (the side's bottom).
     version: HWND,
     update: HWND,
     pages: [HWND; 5],
@@ -114,14 +129,35 @@ struct Ui {
     hide: HWND,
     hidden_said: HWND,
     tag_names: Vec<String>,
-    maps: HWND,
+    /// The maps' list (search, filters, cards) and a map's page: one shown.
+    browse: HWND,
+    map_view: HWND,
     map_list: Vec<SiteMap>,
     all_games: Vec<Hosted>,
     maps_answered: u64,
-    map_about: HWND,
+    /// The cards: their list, its pictures; those drawn, whose picture's on.
+    cards: HWND,
+    images: HIMAGELIST,
+    cards_drawn: Vec<common::Card>,
+    card_shown: Vec<bool>,
+    no_maps: HWND,
+    /// The map chosen (its post): its page shown.
+    chosen: Option<String>,
+    map_title: HWND,
+    map_facts: HWND,
+    map_text: HWND,
+    map_image: HWND,
+    /// The page's picture (ours, the control's copy apart), whose (its path).
+    map_bitmap: HBITMAP,
+    map_image_of: Option<String>,
+    quick_about: HWND,
+    host_about: HWND,
+    map_said: HWND,
+    map_games: HWND,
     games: HWND,
     game_list: Vec<Hosted>,
     join: HWND,
+    quick: HWND,
     host: HWND,
     // Lobby.
     room: HWND,
@@ -136,7 +172,8 @@ struct Ui {
     path: HWND,
     status: HWND,
     play: HWND,
-    // The chat.
+    // The chat: beside the game or not (the switch), its room, its lines.
+    in_game: HWND,
     chat_rooms: HWND,
     room_ids: Vec<String>,
     chat_log: HWND,
@@ -160,6 +197,11 @@ thread_local! {
     static SWATCHES: RefCell<Vec<(HWND, HBRUSH)>> = const { RefCell::new(Vec::new()) };
     /// The scale (the screen's DPI / 96) and the message font.
     static FONTS: RefCell<(f64, HFONT)> = RefCell::new((1.0, HFONT::default()));
+    /// The cards' badges (a card each) and their font, drawn on the
+    /// pictures as the list draws (`card_badge`).
+    static BADGES: RefCell<(Vec<String>, HFONT)> = RefCell::new((Vec::new(), HFONT::default()));
+    /// The labels said in the accent's colour (what's going on).
+    static ACCENTS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
 }
 
 // The system's theme. Win32's controls have no dark look of their own:
@@ -447,6 +489,89 @@ fn list_chosen(h: HWND) -> Option<usize> {
     usize::try_from(unsafe { SendMessageW(h, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_SELECTED as isize))) }.0).ok()
 }
 
+// Pictures.
+
+/// Where a picture's still to come: a square a little off the field's.
+fn placeholder() -> COLORREF {
+    if THEME.get().dark { COLORREF(0x3A_3A_3A) } else { COLORREF(0xE4_E4_E4) }
+}
+
+/// A picture as a bitmap `side` pixels square (cut to a square from its
+/// middle, as the site's cards), on `back`; none: `back` alone.
+fn bitmap(p: Option<&crate::lobby::Image>, side: i32, back: COLORREF) -> HBITMAP {
+    use image::imageops::{FilterType, crop_imm, resize};
+    use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS};
+    let side = side.max(1) as u32;
+    let img = p.and_then(|p| image::RgbaImage::from_raw(p.width, p.height, p.rgba.clone())).filter(|i| i.width() > 0 && i.height() > 0).map(|i| {
+        let s = i.width().min(i.height());
+        let square = crop_imm(&i, (i.width() - s) / 2, (i.height() - s) / 2, s, s).to_image();
+        resize(&square, side, side, FilterType::Triangle)
+    });
+    let (br, bg, bb) = (back.0 & 0xFF, back.0 >> 8 & 0xFF, back.0 >> 16 & 0xFF);
+    let mut px = vec![0u8; (side * side * 4) as usize];
+    for (k, o) in px.chunks_exact_mut(4).enumerate() {
+        let (r, g, b, a) = img.as_ref().map_or((0, 0, 0, 0), |i| {
+            let q = &i.as_raw()[k * 4..k * 4 + 4];
+            (q[0] as u32, q[1] as u32, q[2] as u32, q[3] as u32)
+        });
+        // On the background (its alpha taken out: the list's own blending aside).
+        let mix = |c: u32, under: u32| ((c * a + under * (255 - a)) / 255) as u8;
+        o.copy_from_slice(&[mix(b, bb), mix(g, bg), mix(r, br), 255]);
+    }
+    let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: side as i32, biHeight: -(side as i32), biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+    let mut bits = std::ptr::null_mut();
+    unsafe {
+        match CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+            Ok(b) if !bits.is_null() => {
+                std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u8, px.len());
+                b
+            }
+            _ => HBITMAP::default(),
+        }
+    }
+}
+
+/// The cards' list drawn: each card's badge (the players, the games
+/// hosted) on its picture's top left, after the list's own drawing.
+fn card_badge(lparam: LPARAM) -> LRESULT {
+    use windows::Win32::Graphics::Gdi::{DT_CALCRECT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DrawTextW, SelectObject};
+    let cd = unsafe { &*(lparam.0 as *const NMLVCUSTOMDRAW) };
+    match cd.nmcd.dwDrawStage {
+        CDDS_PREPAINT => LRESULT(CDRF_NOTIFYITEMDRAW as isize),
+        CDDS_ITEMPREPAINT => LRESULT(CDRF_NOTIFYPOSTPAINT as isize),
+        CDDS_ITEMPOSTPAINT => {
+            let i = cd.nmcd.dwItemSpec;
+            let Some((badge, font)) = BADGES.with_borrow(|b| b.0.get(i).cloned().map(|s| (s, b.1))) else { return LRESULT(CDRF_DODEFAULT as isize) };
+            let scale = FONTS.with_borrow(|f| f.0);
+            let s = |v: i32| (v as f64 * scale).round() as i32;
+            unsafe {
+                let mut icon = RECT { left: LVIR_ICON as i32, ..Default::default() };
+                SendMessageW(cd.nmcd.hdr.hwndFrom, LVM_GETITEMRECT, Some(WPARAM(i)), Some(LPARAM(&mut icon as *mut _ as isize)));
+                // The picture centred in the icon's place.
+                let side = s(CARD);
+                let x = icon.left + (icon.right - icon.left - side) / 2;
+                let y = icon.top + ((icon.bottom - icon.top - side) / 2).max(0);
+                let dc = cd.nmcd.hdc;
+                let old = SelectObject(dc, font.into());
+                let mut words: Vec<u16> = badge.encode_utf16().collect();
+                let mut r = RECT { left: 0, top: 0, right: side, bottom: s(20) };
+                DrawTextW(dc, &mut words, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                let mut back = RECT { left: x + s(6), top: y + s(6), right: x + s(6) + r.right + s(10), bottom: y + s(6) + r.bottom + s(4) };
+                let brush = CreateSolidBrush(COLORREF(0x1E_1E_1E));
+                FillRect(dc, &back, brush);
+                let _ = DeleteObject(brush.into());
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, COLORREF(0xFF_FF_FF));
+                back.left += s(5);
+                DrawTextW(dc, &mut words, &mut back, DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
+                SelectObject(dc, old);
+            }
+            LRESULT(CDRF_DODEFAULT as isize)
+        }
+        _ => LRESULT(CDRF_DODEFAULT as isize),
+    }
+}
+
 impl Ui {
     fn show_page(&self, page: Page) {
         for (p, h) in PAGES.iter().zip(self.pages) {
@@ -502,7 +627,7 @@ impl Ui {
         self.lobby.ask_maps(q);
     }
 
-    /// The filters' row shown or not; the maps' table moved under it.
+    /// The filters' row shown or not; the cards moved under it.
     fn lay_filters(&self) {
         for h in &self.filter_row {
             shown(*h, self.filters_shown);
@@ -510,12 +635,41 @@ impl Ui {
         let top = if self.filters_shown { 170 } else { 100 };
         let s = |v: i32| (v as f64 * self.scale).round() as i32;
         unsafe {
-            let _ = SetWindowPos(self.maps, None, s(PAD), s(top), s(MID - 2 * PAD), s(460 - top), SWP_NOZORDER);
+            let _ = SetWindowPos(self.cards, None, s(PAD), s(top), s(MID - 2 * PAD), s(H - 12 - top), SWP_NOZORDER);
+            let _ = SetWindowPos(self.no_maps, None, s(PAD), s(top + 10), s(MID - 2 * PAD), s(60), SWP_NOZORDER);
         }
     }
 
+    /// The map chosen (its page shown), as listed.
     fn chosen_map(&self) -> Option<SiteMap> {
-        list_chosen(self.maps).and_then(|i| self.map_list.get(i).cloned())
+        let post = self.chosen.as_ref()?;
+        self.map_list.iter().find(|m| m.post == *post).cloned()
+    }
+
+    /// A map's page shown (none: the maps).
+    fn choose_map(&mut self, post: Option<String>) {
+        self.chosen = post;
+        self.map_image_of = None;
+        shown(self.map_view, self.chosen.is_some());
+        shown(self.browse, self.chosen.is_none());
+        let v = self.lobby.view();
+        self.draw_map(&v);
+    }
+
+    /// A card chosen (its row): its map's page.
+    fn pick_card(&mut self, row: usize) {
+        let post = self.map_list.get(row).map(|m| m.post.clone());
+        if post.is_some() {
+            self.choose_map(post);
+        }
+    }
+
+    /// Play (`quick`) or Host: the chosen map's lobby.
+    fn host_chosen(&self, quick: bool) {
+        if let Some(m) = self.chosen_map() {
+            let (dir, play) = lobby_game();
+            self.lobby.host(&m.file, quick, dir, play);
+        }
     }
 
     /// The lobby as it is now, if it changed.
@@ -534,12 +688,11 @@ impl Ui {
         let answered = v.maps_answered != self.maps_answered;
         self.maps_answered = v.maps_answered;
         if self.map_list != v.maps || self.all_games != v.games || answered {
-            let was = self.chosen_map().map(|m| m.post);
             self.map_list = v.maps.clone();
             self.all_games = v.games.clone();
-            let cells: Vec<Vec<String>> = v.maps.iter().map(|m| common::MAP_COLUMNS.iter().map(|(c, ..)| common::map_cell(m, c, &v.games)).collect()).collect();
-            rows(self.maps, &cells, was.and_then(|c| v.maps.iter().position(|m| m.post == c)));
+            self.draw_cards();
         }
+        self.draw_pictures();
         self.draw_map(&v);
         self.draw_room(v.room.as_ref());
         self.draw_chat(&v);
@@ -550,17 +703,119 @@ impl Ui {
         enabled(self.update, can);
     }
 
-    /// The chosen map: its words, its games, the buttons, the chat's rooms.
-    fn draw_map(&mut self, v: &crate::lobby::View) {
-        let map = self.chosen_map();
+    /// The maps' cards made again (the list or its games changed); with
+    /// none, why.
+    fn draw_cards(&mut self) {
+        let cards = common::cards(&self.map_list, &self.all_games);
         let asked = common::Asked {
             words: !text(self.search).trim().is_empty(),
             filtered: chosen(self.players).unwrap_or(0) > 0 || chosen(self.layout).unwrap_or(0) > 0 || !self.settings.hide.is_empty(),
             hosted: self.hosted_only(),
         };
-        set_text(self.map_about, &common::about_map(map.as_ref(), self.map_list.len(), self.maps_answered > 0, &asked));
+        let none = common::no_maps(cards.len(), self.maps_answered > 0, &asked);
+        set_text(self.no_maps, &none);
+        shown(self.no_maps, !none.is_empty());
+        shown(self.cards, none.is_empty());
+        if self.cards_drawn == cards {
+            return;
+        }
+        let side = (CARD as f64 * self.scale).round() as i32;
+        let blank = bitmap(None, side, placeholder());
+        unsafe {
+            SendMessageW(self.cards, LVM_DELETEALLITEMS, None, None);
+            let _ = ImageList_Remove(self.images, -1);
+            for (i, c) in cards.iter().enumerate() {
+                ImageList_Add(self.images, blank, None);
+                let mut label: Vec<u16> = format!("{}\r\n{}", c.title, c.sub).encode_utf16().chain([0]).collect();
+                let item = LVITEMW { mask: LVIF_TEXT | LVIF_IMAGE, iItem: i as i32, iImage: i as i32, pszText: PWSTR(label.as_mut_ptr()), ..Default::default() };
+                SendMessageW(self.cards, LVM_INSERTITEMW, None, Some(LPARAM(&item as *const _ as isize)));
+            }
+            let _ = DeleteObject(blank.into());
+            // The first row in view.
+            SendMessageW(self.cards, LVM_ENSUREVISIBLE, Some(WPARAM(0)), Some(LPARAM(0)));
+        }
+        BADGES.with_borrow_mut(|b| b.0 = cards.iter().map(common::badge).collect());
+        self.card_shown = vec![false; cards.len()];
+        self.cards_drawn = cards;
+        self.draw_pictures();
+    }
+
+    /// The pictures come: each card's put on it, the map's page's.
+    fn draw_pictures(&mut self) {
+        let side = (CARD as f64 * self.scale).round() as i32;
+        let mut put = false;
+        for (i, c) in self.cards_drawn.iter().enumerate() {
+            if self.card_shown[i] {
+                continue;
+            }
+            if let Some(p) = self.lobby.picture(&c.picture) {
+                let b = bitmap(Some(&p), side, placeholder());
+                unsafe {
+                    let _ = ImageList_Replace(self.images, i as i32, b, None);
+                    let _ = DeleteObject(b.into());
+                }
+                self.card_shown[i] = true;
+                put = true;
+            }
+        }
+        if put {
+            unsafe {
+                let _ = InvalidateRect(Some(self.cards), None, false);
+            }
+        }
+        if let Some(m) = self.chosen_map()
+            && self.map_image_of.as_deref() != Some(m.preview.as_str())
+        {
+            let p = self.lobby.picture(&m.preview);
+            if p.is_some() || m.preview.is_empty() {
+                self.map_image_of = Some(m.preview.clone());
+            }
+            let b = bitmap(p.as_deref(), (PICTURE as f64 * self.scale).round() as i32, placeholder());
+            unsafe {
+                let was = HBITMAP(SendMessageW(self.map_image, STM_SETIMAGE, Some(WPARAM(IMAGE_BITMAP.0 as usize)), Some(LPARAM(b.0 as isize))).0 as *mut _);
+                // The control's own copy (of a 32-bit bitmap) given back, ours apart.
+                if !was.is_invalid() && was != self.map_bitmap {
+                    let _ = DeleteObject(was.into());
+                }
+                if !self.map_bitmap.is_invalid() {
+                    let _ = DeleteObject(self.map_bitmap.into());
+                }
+            }
+            self.map_bitmap = b;
+        }
+    }
+
+    /// The chosen map's page: its words, what's going on; its games, the
+    /// buttons, the chat's rooms.
+    fn draw_map(&mut self, v: &crate::lobby::View) {
+        match self.chosen_map() {
+            Some(m) => {
+                let games = v.games.iter().filter(|g| g.post == m.post).count();
+                let p = common::map_page(&m, games);
+                let set = |h: HWND, s: &str| {
+                    if text(h) != s {
+                        set_text(h, s);
+                    }
+                };
+                set(self.map_title, &p.title);
+                set(self.map_facts, &p.facts);
+                set(self.map_text, &p.description.replace("\r\n", "\n").replace('\n', "\r\n"));
+                set(self.quick_about, &p.quick_about);
+                set(self.host_about, &p.host_about);
+                set(self.map_games, &p.games_said);
+                set(self.map_said, &v.said);
+                self.draw_pictures();
+            }
+            // Gone from the list (searched away): the maps again.
+            None if self.chosen.as_ref().is_some_and(|c| !v.maps.is_empty() && !v.maps.iter().any(|m| m.post == *c)) => {
+                self.chosen = None;
+                shown(self.map_view, false);
+                shown(self.browse, true);
+            }
+            None => {}
+        }
         let was = list_chosen(self.games).and_then(|i| self.game_list.get(i).map(|g| g.id.clone()));
-        let (list, at) = common::map_games(v, map.as_ref().map(|m| m.post.as_str()), was.as_deref());
+        let (list, at) = common::map_games(v, self.chosen.as_deref(), was.as_deref());
         if self.game_list != list {
             let cells: Vec<Vec<String>> = list.iter().map(|g| common::GAME_COLUMNS.iter().map(|(c, ..)| common::game_cell(g, c)).collect()).collect();
             rows(self.games, &cells, at);
@@ -573,11 +828,12 @@ impl Ui {
     }
 
     fn buttons(&self, v: &crate::lobby::View) {
-        let b = common::buttons(v, list_chosen(self.games).is_some(), !self.game_list.is_empty(), list_chosen(self.maps).is_some());
+        let b = common::buttons(v, list_chosen(self.games).is_some(), !self.game_list.is_empty(), self.chosen_map().is_some());
         set_text(self.join, b.join);
         enabled(self.join, b.join_enabled);
         shown(self.join, b.join_shown);
         enabled(self.host, b.host_enabled);
+        enabled(self.quick, b.quick_enabled);
         enabled(self.start, b.start_enabled);
         shown(self.leave, b.leave_shown);
         enabled(self.games, b.games_enabled);
@@ -671,6 +927,12 @@ impl Ui {
                 }
             }
             (UPDATE, BN_CLICKED) => crate::update::pressed(&self.lobby),
+            (CHAT_IN_GAME, BN_CLICKED) => {
+                self.settings.chat_in_game = unsafe { SendMessageW(self.in_game, BM_GETCHECK, None, None) }.0 == 1;
+                if let Err(e) = self.settings.save() {
+                    set_text(self.said, &e.to_string());
+                }
+            }
             (SEARCH, EN_CHANGE) => self.search(),
             (REPORTS, LBN_SELCHANGE) => {
                 let text = self.chosen_report().map(|p| crate::report::text(&p)).unwrap_or_default();
@@ -693,12 +955,9 @@ impl Ui {
             }
             (HOSTED, BN_CLICKED) | (PLAYERS | LAYOUT, CBN_SELCHANGE) => self.search(),
             (JOIN, BN_CLICKED) => self.join(),
-            (HOST, BN_CLICKED) => {
-                if let Some(file) = self.chosen_map().map(|m| m.file) {
-                    let (dir, play) = lobby_game();
-                    self.lobby.host(&file, dir, play);
-                }
-            }
+            (HOST, BN_CLICKED) => self.host_chosen(false),
+            (QUICK, BN_CLICKED) => self.host_chosen(true),
+            (BACK, BN_CLICKED) => self.choose_map(None),
             (START, BN_CLICKED) => self.lobby.start_mine(),
             (LEAVE, BN_CLICKED) => self.lobby.leave(),
             (ROOMS, CBN_SELCHANGE) => {
@@ -709,10 +968,12 @@ impl Ui {
                 }
             }
             (SAY, BN_CLICKED) => self.say(),
-            // Enter: said, when in the chat's line.
+            // Enter: said, when in the chat's line; else on a map's page, Play.
             (1, _) => {
                 if unsafe { GetFocus() } == self.chat {
                     self.say();
+                } else if unsafe { IsWindowVisible(self.map_view) }.as_bool() {
+                    self.host_chosen(true);
                 }
             }
             (PLAY, BN_CLICKED) => {
@@ -794,7 +1055,10 @@ fn label_color(wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let h = HWND(lparam.0 as *mut _);
         let swatch = SWATCHES.with_borrow(|sw| sw.iter().find(|(s, _)| *s == h).map(|(_, b)| *b));
         let th = THEME.get();
-        if th.dark {
+        if ACCENTS.with_borrow(|a| a.contains(&h)) {
+            // The system's blue (Windows 11's accent, lighter on dark).
+            SetTextColor(dc, if th.dark { COLORREF(0xFF_CD_60) } else { COLORREF(0xB8_67_00) });
+        } else if th.dark {
             SetTextColor(dc, DARK_TEXT);
         }
         LRESULT(swatch.unwrap_or(th.back).0 as isize)
@@ -827,10 +1091,19 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         WM_NOTIFY => {
             let h = unsafe { &*(lparam.0 as *const NMHDR) };
             match (h.idFrom, h.code) {
-                (MAPS, LVN_ITEMCHANGED) => {
+                (CARDS, NM_CUSTOMDRAW) => return card_badge(lparam),
+                // A card clicked, or Enter on one: its map's page.
+                (CARDS, NM_CLICK) => {
+                    let n = unsafe { &*(lparam.0 as *const NMITEMACTIVATE) };
+                    if let Ok(row) = usize::try_from(n.iItem) {
+                        with_ui(|ui| ui.pick_card(row));
+                    }
+                }
+                (CARDS, LVN_ITEMACTIVATE) => {
                     with_ui(|ui| {
-                        let v = ui.lobby.view();
-                        ui.draw_map(&v);
+                        if let Some(row) = list_chosen(ui.cards) {
+                            ui.pick_card(row);
+                        }
                     });
                 }
                 (GAMES, LVN_ITEMCHANGED) => {
@@ -1172,9 +1445,9 @@ pub fn run() {
             h
         };
 
-        // The strip.
-        let version = child(hwnd, st, "", ellipsis, 0, (22, 11, SIDE + MID - 22 - 200, 20), scale, font);
-        let update = child(hwnd, bt, t(Key::UpdateCheck), push, UPDATE, (SIDE + MID - 186, 6, 170, 28), scale, font);
+        // The strip: the header.
+        let header = child(hwnd, st, t(Key::Header), ellipsis, 0, (22, 11, SIDE + MID - 44, 20), scale, font);
+        set_font(header, bold);
         child(hwnd, st, "", ETCHED_HORZ, 0, (0, BAR - 2, SIDE + MID, 2), scale, font);
 
         // The side: the user, Sign in (out), the menu, what was done last.
@@ -1187,7 +1460,10 @@ pub fn run() {
             let w = HSTRING::from(format!("  {}", p.title()));
             SendMessageW(menu, LB_ADDSTRING, None, Some(LPARAM(w.as_ptr() as isize)));
         }
-        let said = child(hwnd, st, "", 0, 0, (16, FULL - 120, SIDE - 32, 104), scale, font);
+        let said = child(hwnd, st, "", 0, 0, (16, FULL - 220, SIDE - 32, 120), scale, font);
+        // The version and its update: the side's bottom.
+        let version = child(hwnd, st, "", 0, 0, (16, FULL - 92, SIDE - 32, 36), scale, font);
+        let update = child(hwnd, bt, t(Key::UpdateCheck), push, UPDATE, (16, FULL - 50, SIDE - 32, 30), scale, font);
         child(hwnd, st, "", ETCHED_VERT, 0, (SIDE, BAR, 2, H), scale, font);
         child(hwnd, st, "", ETCHED_VERT, 0, (SIDE + MID, 0, 2, FULL), scale, font);
 
@@ -1196,27 +1472,66 @@ pub fn run() {
         let right = MID - PAD;
         let wide = MID - 2 * PAD;
 
-        // Games: the site's maps (searched, filtered, the hosted only), the chosen one's games.
+        // Games: the site's maps (searched, filtered, the hosted only) as
+        // cards; a map's own page (Play, Host, its games). Each a window in
+        // the page, one shown.
         let games_page = page();
-        heading(games_page, Page::Games.title());
-        let search = child(games_page, ed, "", WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32, SEARCH, (PAD, 64, 240, 26), scale, font);
+        let part = |shown_now: bool| {
+            let style = WS_CHILD | WS_CLIPCHILDREN | if shown_now { WS_VISIBLE } else { WINDOW_STYLE(0) };
+            CreateWindowExW(WS_EX_CONTROLPARENT, page_class, w!(""), style, 0, 0, (MID as f64 * scale) as i32 - 2, (H as f64 * scale) as i32, Some(games_page), None, Some(instance.into()), None).unwrap()
+        };
+        let browse = part(true);
+        heading(browse, Page::Games.title());
+        let search = child(browse, ed, "", WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32, SEARCH, (PAD, 64, 240, 26), scale, font);
         let cue = HSTRING::from(t(Key::SearchMaps));
         SendMessageW(search, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
-        let filters = child(games_page, bt, t(Key::Filters), push, FILTERS, (PAD + 250, 62, 110, 30), scale, font);
-        let hosted = child(games_page, bt, t(Key::HostedOnly), BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, HOSTED, (PAD + 374, 64, wide - 374, 26), scale, font);
-        let players_label = child(games_page, st, t(Key::ColPlayers), 0, 0, (PAD, 108, 70, 20), scale, font);
-        let players = child(games_page, cb, "", list, PLAYERS, (PAD + 72, 104, 110, 300), scale, font);
-        let layout_label = child(games_page, st, t(Key::ColType), 0, 0, (PAD + 200, 108, 50, 20), scale, font);
-        let layout = child(games_page, cb, "", list, LAYOUT, (PAD + 252, 104, 150, 300), scale, font);
-        let hide = child(games_page, cb, "", list, HIDE, (PAD, 136, 200, 300), scale, font);
-        let hidden_said = child(games_page, st, "", ellipsis, 0, (PAD + 210, 140, wide - 210, 20), scale, font);
+        let filters = child(browse, bt, t(Key::Filters), push, FILTERS, (PAD + 250, 62, 110, 30), scale, font);
+        let hosted = child(browse, bt, t(Key::HostedOnly), BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, HOSTED, (PAD + 374, 64, wide - 374, 26), scale, font);
+        let players_label = child(browse, st, t(Key::ColPlayers), 0, 0, (PAD, 108, 70, 20), scale, font);
+        let players = child(browse, cb, "", list, PLAYERS, (PAD + 72, 104, 110, 300), scale, font);
+        let layout_label = child(browse, st, t(Key::ColType), 0, 0, (PAD + 200, 108, 50, 20), scale, font);
+        let layout = child(browse, cb, "", list, LAYOUT, (PAD + 252, 104, 150, 300), scale, font);
+        let hide = child(browse, cb, "", list, HIDE, (PAD, 136, 200, 300), scale, font);
+        let hidden_said = child(browse, st, "", ellipsis, 0, (PAD + 210, 140, wide - 210, 20), scale, font);
         items(players, &common::players_items(), Some(0));
         items(layout, &common::layout_items(), Some(0));
-        let maps = table(games_page, MAPS, (PAD, 100, wide, 360), &common::MAP_COLUMNS, scale, font);
-        let map_about = child(games_page, st, "", 0, 0, (PAD, 468, wide, 54), scale, font);
-        let games = table(games_page, GAMES, (PAD, 528, wide, 130), &common::GAME_COLUMNS, scale, font);
-        let join = child(games_page, bt, t(Key::Join), push, JOIN, (right - 240, H - 50, 110, 30), scale, font);
-        let host = child(games_page, bt, t(Key::Host), push, HOST, (right - 110, H - 50, 110, 30), scale, font);
+        // The cards: a list of icons (the pictures), the name and the line
+        // under as each one's text, the badge drawn on (`card_badge`).
+        let card_style = (LVS_ICON | LVS_SINGLESEL | LVS_AUTOARRANGE) as u32;
+        let cards = child(browse, WC_LISTVIEWW, "", card_style | WS_TABSTOP.0, CARDS, (PAD, 100, wide, H - 112), scale, font);
+        let ex = LVS_EX_DOUBLEBUFFER as usize;
+        SendMessageW(cards, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(ex)), Some(LPARAM(ex as isize)));
+        let side = (CARD as f64 * scale).round() as i32;
+        let images = ImageList_Create(side, side, ILC_COLOR32, 16, 16);
+        SendMessageW(cards, LVM_SETIMAGELIST, Some(WPARAM(LVSIL_NORMAL as usize)), Some(LPARAM(images.0 as isize)));
+        let spacing = ((CARD_X as f64 * scale) as isize & 0xFFFF) | ((CARD_Y as f64 * scale) as isize) << 16;
+        SendMessageW(cards, LVM_SETICONSPACING, None, Some(LPARAM(spacing)));
+        let no_maps = child(browse, st, "", 0, 0, (PAD, 110, wide, 60), scale, font);
+
+        // A map's page: back, its name, what it is, its picture and
+        // description; Play, Host and what they do; what's going on; its
+        // games, Join.
+        let map_view = part(false);
+        child(map_view, bt, t(Key::Back), push, BACK, (PAD - 6, 14, 160, 28), scale, font);
+        let map_title = child(map_view, st, "", ellipsis, 0, (PAD, 48, wide, 40), scale, font);
+        set_font(map_title, big);
+        let map_image = child(map_view, st, "", SS_BITMAP, 0, (PAD, 96, PICTURE, PICTURE), scale, font);
+        let tx = PAD + PICTURE + 16;
+        let map_facts = child(map_view, st, "", ellipsis, 0, (tx, 96, right - tx, 20), scale, font);
+        let map_text = child(map_view, st, "", EDIT_CONTROL, 0, (tx, 122, right - tx, PICTURE - 26), scale, font);
+        let quick = child(map_view, bt, t(Key::Play), BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0, QUICK, (PAD, 288, 170, 40), scale, font);
+        set_font(quick, bold);
+        let quick_about = child(map_view, st, "", 0, 0, (PAD + 184, 286, wide - 184, 80), scale, font);
+        let host = child(map_view, bt, t(Key::Host), push, HOST, (PAD, 372, 170, 32), scale, font);
+        let host_about = child(map_view, st, "", 0, 0, (PAD + 184, 370, wide - 184, 40), scale, font);
+        let map_said = child(map_view, st, "", 0, 0, (PAD, 416, wide, 38), scale, font);
+        set_font(map_said, bold);
+        ACCENTS.with_borrow_mut(|a| a.push(map_said));
+        let map_games = child(map_view, st, "", 0, 0, (PAD, 456, wide, 36), scale, font);
+        set_font(map_games, bold);
+        let games = table(map_view, GAMES, (PAD, 494, wide, H - 494 - 60), &common::GAME_COLUMNS, scale, font);
+        let join = child(map_view, bt, t(Key::Join), push, JOIN, (right - 110, H - 50, 110, 30), scale, font);
+        BADGES.with_borrow_mut(|b| b.1 = bold);
 
         // Lobby: the joined game's name, its map (the countdown), a row a slot.
         let lobby_page = page();
@@ -1285,13 +1600,16 @@ pub fn run() {
         // The chat: its room, its lines, a line to say.
         let cx = SIDE + MID + 16;
         let cw = CHAT - 32;
-        let chat_rooms = child(hwnd, cb, "", list, ROOMS, (cx, 20, cw, 300), scale, font);
+        // The switch: the chat beside the game, or the game the whole window.
+        let in_game = child(hwnd, bt, t(Key::ChatInGame), BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, CHAT_IN_GAME, (cx, 12, cw, 24), scale, font);
+        let chat_rooms = child(hwnd, cb, "", list, ROOMS, (cx, 42, cw, 300), scale, font);
         let log_style = WS_BORDER.0 | WS_VSCROLL.0 | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32;
-        let chat_log = child(hwnd, ed, "", log_style, 0, (cx, 56, cw, FULL - 56 - 64), scale, font);
+        let chat_log = child(hwnd, ed, "", log_style, 0, (cx, 78, cw, FULL - 78 - 64), scale, font);
         let chat = child(hwnd, ed, "", WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32, CHAT_LINE, (cx, FULL - 48, cw - 84, 26), scale, font);
         child(hwnd, bt, t(Key::Say), push, SAY, (cx + cw - 76, FULL - 50, 76, 30), scale, font);
 
         let settings = Settings::load();
+        SendMessageW(in_game, BM_SETCHECK, Some(WPARAM(usize::from(settings.chat_in_game))), None);
         let lobby = Lobby::start(settings.token.clone());
         crate::update::start(lobby.clone());
         let mut ui = Ui {
@@ -1316,14 +1634,31 @@ pub fn run() {
             hide,
             hidden_said,
             tag_names: Vec::new(),
-            maps,
+            browse,
+            map_view,
             map_list: Vec::new(),
             all_games: Vec::new(),
             maps_answered: 0,
-            map_about,
+            cards,
+            images,
+            cards_drawn: Vec::new(),
+            card_shown: Vec::new(),
+            no_maps,
+            chosen: None,
+            map_title,
+            map_facts,
+            map_text,
+            map_image,
+            map_bitmap: HBITMAP::default(),
+            map_image_of: None,
+            quick_about,
+            host_about,
+            map_said,
+            map_games,
             games,
             game_list: Vec::new(),
             join,
+            quick,
             host,
             room,
             room_map,
@@ -1336,6 +1671,7 @@ pub fn run() {
             path,
             status: status_label,
             play: play_button,
+            in_game,
             chat_rooms,
             room_ids: Vec::new(),
             chat_log,
@@ -1374,7 +1710,7 @@ pub fn run() {
 /// a child window of winit's at the window's left (wc3-run's `embed_in`).
 /// Never returns (the game's end starts the launcher again).
 fn start_game(hwnd: HWND, a: crate::game::Asked) {
-    let (scale, chat_ids) = match with_ui(|ui| (ui.scale, [ui.chat_rooms, ui.chat_log, ui.chat])) {
+    let (scale, chat_ids, with_chat) = match with_ui(|ui| (ui.scale, [ui.chat_rooms, ui.chat_log, ui.chat], ui.settings.chat_in_game)) {
         Some(x) => x,
         None => return,
     };
@@ -1383,11 +1719,13 @@ fn start_game(hwnd: HWND, a: crate::game::Asked) {
         let mut work = RECT::default();
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         let (ww, wh) = ((work.right - work.left) as f64, (work.bottom - work.top) as f64);
-        let gh = ((wh * 0.75).min((ww * 0.95 - px(CHAT) as f64) * 0.75) / 8.0).floor() as i32 * 8;
+        // The chat beside it (the switch), or the game the whole window.
+        let chat_w = if with_chat { px(CHAT) } else { 0 };
+        let gh = ((wh * 0.75).min((ww * 0.95 - chat_w as f64) * 0.75) / 8.0).floor() as i32 * 8;
         let gw = (gh as f64 * 4.0 / 3.0).round() as i32;
         let _ = GAME_AT.set((gw, gh));
         let say = GetDlgItem(Some(hwnd), SAY as i32).unwrap_or_default();
-        let chat: Vec<HWND> = chat_ids.into_iter().chain([say]).collect();
+        let chat: Vec<HWND> = if with_chat { chat_ids.into_iter().chain([say]).collect() } else { Vec::new() };
         // The rest hidden (the side, the pages, the lines between).
         let mut c = GetWindow(hwnd, GW_CHILD).unwrap_or_default();
         while !c.is_invalid() {
@@ -1409,7 +1747,7 @@ fn start_game(hwnd: HWND, a: crate::game::Asked) {
         // there: the game's pumps take the window's messages).
         let _ = SetWindowSubclass(chat_ids[2], Some(chat_enter), 2, 0);
         let style = WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32);
-        let mut r = RECT { left: 0, top: 0, right: gw + px(CHAT), bottom: gh };
+        let mut r = RECT { left: 0, top: 0, right: gw + chat_w, bottom: gh };
         let _ = AdjustWindowRect(&mut r, style, false);
         let (ow, oh) = (r.right - r.left, r.bottom - r.top);
         let (x, y) = (work.left + ((work.right - work.left) - ow).max(0) / 2, work.top + ((work.bottom - work.top) - oh).max(0) / 2);
@@ -1499,7 +1837,8 @@ impl Driven {
         unsafe {
             let n = SendMessageW(h, LVM_GETITEMCOUNT, None, None).0.max(0) as usize;
             let header = HWND(SendMessageW(h, LVM_GETHEADER, None, None).0 as *mut _);
-            let cols = SendMessageW(header, HDM_GETITEMCOUNT, None, None).0.max(0);
+            // (A list of icons has none: its items' text.)
+            let cols = SendMessageW(header, HDM_GETITEMCOUNT, None, None).0.max(1);
             (0..n)
                 .map(|r| {
                     let cell = |c: isize| {
@@ -1508,7 +1847,7 @@ impl Driven {
                         let l = SendMessageW(h, LVM_GETITEMTEXTW, Some(WPARAM(r)), Some(LPARAM(&item as *const _ as isize))).0.max(0) as usize;
                         String::from_utf16_lossy(&b[..l.min(512)])
                     };
-                    (0..cols).map(cell).collect::<Vec<_>>().join(" | ")
+                    (0..cols).map(cell).collect::<Vec<_>>().join(" | ").replace("\r\n", " · ")
                 })
                 .collect()
         }
@@ -1607,8 +1946,14 @@ impl crate::drive::Window for Driven {
                 unsafe { SendMessageW(h, LB_SETCURSEL, Some(WPARAM(row)), None) };
                 Self::told(h, LBN_SELCHANGE);
             }
-            // It tells its parent itself (LVN_ITEMCHANGED).
-            _ => choose(h, Some(row)),
+            // It tells its parent itself (LVN_ITEMCHANGED); a card opens
+            // (as clicked).
+            _ => {
+                choose(h, Some(row));
+                if unsafe { GetDlgCtrlID(h) } as usize == CARDS {
+                    with_ui(|ui| ui.pick_card(row));
+                }
+            }
         }
     }
 
