@@ -107,17 +107,22 @@ pub fn sign_in(shown: impl Fn(&str, Result<(), String>)) -> Result<String, Strin
     v["access_token"].as_str().map(String::from).ok_or_else(|| v["error_description"].as_str().unwrap_or("no token").to_string())
 }
 
-/// Who the token is: the user's name (`/api/me`), none if it's revoked.
-pub fn me(token: &str) -> Option<(String, String)> {
+/// Who the token is (`/api/me`): the user's id and name; `Ok(None)` if
+/// the site says the token is no good (401, 403: revoked), an error if the
+/// site couldn't be asked (no network, a timeout, the site down): the
+/// token kept then, not a sign-out.
+pub fn me(token: &str) -> Result<Option<(String, String)>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build().into();
-    let mut r = agent.get(format!("{}/api/me", crate::lobby::site())).header("Authorization", &format!("Bearer {token}")).call().ok()?;
-    if r.status().as_u16() != 200 {
-        return None;
+    let mut r = agent.get(format!("{}/api/me", crate::lobby::site())).header("Authorization", &format!("Bearer {token}")).call().map_err(|e| e.to_string())?;
+    match r.status().as_u16() {
+        200 => {}
+        401 | 403 => return Ok(None),
+        s => return Err(format!("the site answered {s}")),
     }
-    let v: Value = r.body_mut().read_json().ok()?;
-    let id = v["id"].as_str()?.to_string();
+    let v: Value = r.body_mut().read_json().map_err(|e| e.to_string())?;
+    let id = v["id"].as_str().ok_or("no id")?.to_string();
     let name = v["name"].as_str().filter(|n| !n.is_empty()).or(v["username"].as_str()).unwrap_or(&id).to_string();
-    Some((id, name))
+    Ok(Some((id, name)))
 }
 
 fn url_encode(s: &str) -> String {

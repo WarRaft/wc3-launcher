@@ -573,15 +573,28 @@ impl Lobby {
         });
         let me = l.clone();
         std::thread::spawn(move || {
-            if let Some(t) = token {
-                let who = crate::signin::me(&t);
-                me.change(|i| match who {
-                    Some((id, name)) => {
-                        i.user_id = Some(id);
-                        i.view.user = Some(name);
+            // Who it is; the site out of reach: asked again (still signed
+            // in: the token is good till the site says it isn't).
+            let Some(t) = token else { return };
+            for wait in [0, 5, 15, 30, 60].into_iter().chain(std::iter::repeat(120)) {
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                match crate::signin::me(&t) {
+                    Ok(Some((id, name))) => {
+                        return me.change(|i| {
+                            i.user_id = Some(id);
+                            i.view.user = Some(name);
+                        });
                     }
-                    None => i.token = None,
-                });
+                    Ok(None) => {
+                        log::info!("the site's token revoked: signed out");
+                        let _ = crate::Settings::set_token(None);
+                        return me.change(|i| i.token = None);
+                    }
+                    Err(e) => log::warn!("who's signed in not known yet (asked again): {e}"),
+                }
+                if me.0.lock().expect("the lobby").token.as_deref() != Some(t.as_str()) {
+                    return;
+                }
             }
         });
         l.ask_maps(MapQuery { hide: crate::Settings::load().hide, ..Default::default() });
@@ -679,10 +692,8 @@ impl Lobby {
             me.change(|i| i.signing_in = None);
             match r {
                 Ok(token) => {
-                    let mut s = crate::Settings::load();
-                    s.token = Some(token.clone());
-                    let _ = s.save();
-                    let who = crate::signin::me(&token);
+                    let _ = crate::Settings::set_token(Some(&token));
+                    let who = crate::signin::me(&token).ok().flatten();
                     me.change(|i| {
                         if let Some(tx) = &i.chat {
                             let _ = tx.send(ChatAsk::Again);
@@ -702,9 +713,7 @@ impl Lobby {
 
     /// Signs out: the token forgotten (here and in the settings).
     pub fn sign_out(&self) {
-        let mut st = crate::Settings::load();
-        st.token = None;
-        let _ = st.save();
+        let _ = crate::Settings::set_token(None);
         self.change(|i| {
             if let Some(tx) = &i.chat {
                 let _ = tx.send(ChatAsk::Again);

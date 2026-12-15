@@ -69,14 +69,26 @@ impl Settings {
         Settings { game: value("game", "folder").map(PathBuf::from), token: value("site", "token"), hide, graphics }
     }
 
+    /// Writes the settings, the token the file's: a page's settings, loaded
+    /// when it opened, never put back a token signed in or out since (only
+    /// [`Settings::set_token`] changes it).
     pub fn save(&self) -> std::io::Result<()> {
+        self.write(Settings::load().token.as_deref())
+    }
+
+    /// The site's token kept (signed in), or forgotten (signed out).
+    pub fn set_token(token: Option<&str>) -> std::io::Result<()> {
+        Settings::load().write(token)
+    }
+
+    fn write(&self, token: Option<&str>) -> std::io::Result<()> {
         let file = settings_file().ok_or_else(|| std::io::Error::other("no settings folder"))?;
         std::fs::create_dir_all(file.parent().unwrap())?;
         let mut text = String::from("[game]\n");
         if let Some(g) = &self.game {
             text += &format!("folder={}\n", bni_rs::string::quote(&g.to_string_lossy()));
         }
-        if let Some(t) = &self.token {
+        if let Some(t) = token {
             text += &format!("\n[site]\ntoken={}\n", bni_rs::string::quote(t));
         }
         if !self.hide.is_empty() {
@@ -149,6 +161,11 @@ pub fn wc3_run() -> Option<PathBuf> {
 fn game_env(own: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
     let mut env = own;
     env.extend(graphics::env(&Settings::load().graphics));
+    // The game's own options (sound, video, keys ...) kept between runs:
+    // wc3-run keeps its registry key there.
+    if let Some(f) = settings_folder() {
+        env.push(("WC3RUN_REGISTRY", f.join("game.bni").to_string_lossy().into_owned()));
+    }
     env
 }
 
@@ -253,10 +270,8 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("sign-in") {
         match signin::sign_in(|page, opened| println!("{page}{}", opened.err().map(|e| format!("\n({e})")).unwrap_or_default())) {
             Ok(token) => {
-                let mut s = Settings::load();
-                s.token = Some(token.clone());
-                match s.save() {
-                    Ok(()) => println!("signed in{}", signin::me(&token).map(|(_, n)| format!(" as {n}")).unwrap_or_default()),
+                match Settings::set_token(Some(&token)) {
+                    Ok(()) => println!("signed in{}", signin::me(&token).ok().flatten().map(|(_, n)| format!(" as {n}")).unwrap_or_default()),
                     Err(e) => eprintln!("the settings: {e}"),
                 }
             }
@@ -329,7 +344,13 @@ mod tests {
         let path = PathBuf::from(r#"C:\Games\Warcraft III "1.26a", ру"#);
         let hide = vec![vec!["UjAPI".to_string(), "changelog".to_string()], vec!["Карта".to_string()]];
         let graphics = vec![("antialiasing".to_string(), "1".to_string()), ("shadows".to_string(), "0".to_string())];
-        Settings { game: Some(path.clone()), token: Some("t0k".into()), hide: hide.clone(), graphics: graphics.clone() }.save().unwrap();
+        // A page's settings, loaded before signing in, saved after: the
+        // token stays (the launcher signed out on its next start).
+        let page = Settings::load();
+        Settings::set_token(Some("t0k")).unwrap();
+        page.save().unwrap();
+        assert_eq!(Settings::load().token.as_deref(), Some("t0k"));
+        Settings { game: Some(path.clone()), token: None, hide: hide.clone(), graphics: graphics.clone() }.save().unwrap();
         assert_eq!(Settings::load().graphics, graphics);
         assert_eq!(graphics::env(&Settings::load().graphics), vec![("WC3RUN_MSAA", "1".to_string()), ("WC3RUN_SHADOWS", "0".to_string())]);
         assert_eq!(Settings::load().token.as_deref(), Some("t0k"));
