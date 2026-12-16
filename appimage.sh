@@ -66,6 +66,14 @@ export APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$arch"
     # GTK's printers: the launcher prints nothing, and their modules load the
     # system's libcolord, made for a newer GLib than the one carried.
     find "$app" -type d -name printbackends -prune -exec rm -r {} +
+    # The plugin's hook forces Adwaita and X11 (for GTK 3's sake): the
+    # desktop's own theme and Wayland instead. GTK_THEME still works.
+    hook=$app/apprun-hooks/linuxdeploy-plugin-gtk.sh
+    sed -i '/GTK_THEME/d; /COLOR_SCHEME/,/^esac/d; /GDK_BACKEND/d' "$hook"
+    if grep -q 'GTK_THEME\|GDK_BACKEND\|COLOR_SCHEME' "$hook" || ! bash -n "$hook"; then
+        echo "appimage.sh: the GTK plugin's hook changed: see what it forces" >&2
+        exit 1
+    fi
     PATH="$tools:$PATH" LDAI_OUTPUT="$out" "$tools/linuxdeploy-plugin-appimage" --appdir "$app" >/dev/null
 )
 rm -r "$work"

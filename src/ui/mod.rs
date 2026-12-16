@@ -17,4 +17,6 @@ pub use windows::run;
 #[cfg(target_os = "linux")]
 mod gtk;
 #[cfg(target_os = "linux")]
+mod gtk_theme;
+#[cfg(target_os = "linux")]
 pub use gtk::run;

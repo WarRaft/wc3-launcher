@@ -778,6 +778,7 @@ fn build(app: &gtk::Application) {
     let css = gtk::CssProvider::new();
     css.load_from_data(CSS);
     gtk::style_context_add_provider_for_display(&gtk::prelude::WidgetExt::display(&window), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    super::gtk_theme::install(&window);
     let games_page = page_box();
     let browse = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).vexpand(true).build();
     games_page.append(&browse);

@@ -80,8 +80,12 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   where the lobby is (players in, who starts it), the game starting; the
   game's black till its loading screen says what it waits for
   (`WC3RUN_WAITING`, wc3-run's).
-- **The system's theme, as it changes.** macOS and GTK follow it
-  themselves; Windows' controls have none: `ui/windows.rs` reads
+- **The system's theme, as it changes.** macOS follows it
+  itself. Linux: GTK takes the theme, font and icons (the AppImage too:
+  linuxdeploy's hook forces Adwaita and X11, `appimage.sh` takes that
+  out); light or dark by the settings portal, and the colours desktop
+  tools write in `gtk-4.0/gtk.css` under libadwaita's names
+  (`window_bg_color` …) are the launcher's (`ui/gtk_theme.rs`); Windows' controls have none: `ui/windows.rs` reads
   `AppsUseLightTheme`, sets Explorer's dark themes (`DarkMode_Explorer`,
   `DarkMode_CFD`, uxtheme's `SetPreferredAppMode`/`AllowDarkModeForWindow`
   by ordinal), the title bar by DWM, the backgrounds and text by
