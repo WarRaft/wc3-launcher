@@ -17,7 +17,6 @@ pub enum Key {
     OtherVersion,
     /// `{v}`: the version.
     Ready,
-    NoWc3Run,
     Started,
     Games,
     Join,
@@ -216,7 +215,6 @@ pub fn t(k: Key) -> &'static str {
         Key::NotTheGame => ("No Warcraft III here: no Game.dll.", "Здесь нет Warcraft III: нет Game.dll.", "这里没有 Warcraft III：找不到 Game.dll。"),
         Key::OtherVersion => ("Warcraft III {v}: only 1.26a runs.", "Warcraft III {v}: запускается только 1.26a.", "Warcraft III {v}：只能运行 1.26a。"),
         Key::Ready => ("Warcraft III {v}.", "Warcraft III {v}.", "Warcraft III {v}。"),
-        Key::NoWc3Run => ("wc3-run isn't found.", "wc3-run не найден.", "找不到 wc3-run。"),
         Key::Started => ("The game is started.", "Игра запущена.", "游戏已启动。"),
         Key::Games => ("Games on WarRaft:", "Игры на WarRaft:", "WarRaft 上的游戏："),
         Key::Join => ("Join", "Войти", "加入"),

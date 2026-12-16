@@ -1,18 +1,17 @@
-//! wc3-run for the other tools (the VS Code extension's Test Map, the MCP
-//! server): the one carried beside the launcher (in an AppImage, an .app)
-//! isn't anywhere they look, and it knows nothing of the launcher's
-//! settings. So the launcher, at start, leaves a script named `wc3-run`
-//! where they look (wc3-rs `find_wc3_run`): `~/.local/share/wc3/wc3-run`,
-//! macOS `~/Library/Application Support/wc3/wc3-run`. It calls
-//! `wc3-launcher run <folder> [arguments]`, which is wc3-run with the
-//! launcher's settings (the game's options, its graphics).
+//! The game for the other tools (the VS Code extension's Test Map, the MCP
+//! server), which look for a program `wc3-run`: the launcher has it inside
+//! itself (`wc3-launcher run <folder> [arguments]`: what wc3-run does, with
+//! the launcher's settings: the game's options, its graphics), and where
+//! the launcher is (an AppImage, an .app) nobody else knows. So at start it
+//! leaves a script named `wc3-run` where they look (wc3-rs `find_wc3_run`):
+//! `~/.local/share/wc3/wc3-run`, macOS `~/Library/Application
+//! Support/wc3/wc3-run`, which calls it.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 /// The script's second line: how ours is known (a developer's link or
 /// build there is never touched).
-const MARK: &str = "# Written by wc3-launcher: wc3-run with its settings.";
+const MARK: &str = "# Written by wc3-launcher: the game run by it, with its settings.";
 
 /// Is `file` the launcher's script (not wc3-run itself)?
 pub fn is_ours(file: &Path) -> bool {
@@ -23,6 +22,7 @@ pub fn is_ours(file: &Path) -> bool {
 }
 
 /// The script's text for the launcher at `launcher`.
+#[cfg(unix)]
 fn script(launcher: &Path) -> String {
     let path = launcher.to_string_lossy().replace('\'', r"'\''");
     format!("#!/bin/sh\n{MARK}\nlauncher='{path}'\n[ -x \"$launcher\" ] || {{ echo \"wc3-run: the launcher isn't at $launcher any more: start it once where it is now\" >&2; exit 127; }}\nexec \"$launcher\" run \"$@\"\n")
@@ -45,19 +45,18 @@ fn put(file: &Path, launcher: &Path) -> std::io::Result<()> {
     std::fs::rename(&new, file)
 }
 
-/// At start: the script where the tools look. Only by a launcher with
-/// wc3-run beside it (not a developer's build), with the user's own
-/// settings (not a test's). Windows needs none: the game runs itself.
+/// At start: the script where the tools look. Not by a developer's build
+/// (cargo's `release/`, `debug/`), nor with a test's settings. Windows needs none: the game runs itself.
 #[cfg(unix)]
 pub fn install() {
     let Ok(exe) = std::env::current_exe() else { return };
-    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from) else { return };
+    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(std::path::PathBuf::from) else { return };
     // macOS runs an app just downloaded from a place made for that run.
-    if std::env::var_os("WC3_LAUNCHER_SETTINGS").is_some() || !exe.with_file_name("wc3-run").is_file() || exe.to_string_lossy().contains("/AppTranslocation/") {
+    if std::env::var_os("WC3_LAUNCHER_SETTINGS").is_some() || exe.parent().is_some_and(|d| d.ends_with("release") || d.ends_with("debug")) || exe.to_string_lossy().contains("/AppTranslocation/") {
         return;
     }
     // An AppImage by its own file: its mount is made anew each run.
-    let launcher = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file()).unwrap_or(exe);
+    let launcher = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).filter(|p| p.is_file()).unwrap_or(exe);
     let file = home.join(if cfg!(target_os = "macos") { "Library/Application Support/wc3" } else { ".local/share/wc3" }).join("wc3-run");
     if let Err(e) = put(&file, &launcher) {
         eprintln!("wc3-launcher: {} not written: {e}", file.display());
@@ -67,29 +66,47 @@ pub fn install() {
 #[cfg(windows)]
 pub fn install() {}
 
-/// `wc3-launcher run ...`: wc3-run in this process's place, with the
-/// launcher's settings; a variable the caller set stays the caller's.
+/// `wc3-launcher run <folder> [arguments]`: the game in this process, as
+/// wc3-run's own `main` runs it, with the launcher's settings (a variable
+/// the caller set stays the caller's). It ends as the game does.
+/// [`crate::other_run`] instead when there's one.
 pub fn run(args: &[String]) -> i32 {
-    let Some(run) = crate::wc3_run() else {
-        eprintln!("wc3-launcher: {}", crate::text::t(crate::text::Key::NoWc3Run));
-        return 127;
+    let Some(folder) = args.first() else {
+        eprintln!("usage: wc3-launcher run <the game's folder, or its War3.exe> [the game's arguments]");
+        return 2;
     };
-    let mut c = Command::new(&run);
-    c.args(args).envs(crate::game_env(Vec::new()).into_iter().filter(|(k, _)| std::env::var_os(k).is_none()));
-    #[cfg(unix)]
-    let e = std::os::unix::process::CommandExt::exec(&mut c);
-    #[cfg(windows)]
-    let e = match c.status() {
-        Ok(s) => return s.code().unwrap_or(1),
-        Err(e) => e,
-    };
-    eprintln!("wc3-launcher: {}: {e}", run.display());
-    126
+    for (k, v) in crate::game_env(Vec::new()) {
+        if std::env::var_os(k).is_none() {
+            // SAFETY: the process's first thread, alone yet.
+            unsafe { std::env::set_var(k, v) };
+        }
+    }
+    if let Some(other) = crate::other_run() {
+        return match std::process::Command::new(&other).args(args).status() {
+            Ok(s) => s.code().unwrap_or(1),
+            Err(e) => {
+                eprintln!("wc3-launcher: {}: {e}", other.display());
+                126
+            }
+        };
+    }
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,cranelift_jit=warn,cranelift_codegen=warn")).format_timestamp_millis().init();
+    // The guest's memory first: AppKit maps into the low 4 GB.
+    let played = wc3_run::cpu::new().map_err(|e| e.to_string()).and_then(|mut cpu| {
+        wc3_run::crash::install();
+        wc3_run::play(&mut cpu, Path::new(folder), &args[1..])
+    });
+    if let Err(e) = played {
+        eprintln!("error: {e}");
+        return 1;
+    }
+    0
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn the_script_calls_the_launcher() {

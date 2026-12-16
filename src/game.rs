@@ -45,7 +45,7 @@ pub fn prepare() {
             CPU.with_borrow_mut(|x| *x = Some(c));
             WINDOW.store(true, Ordering::Relaxed);
         }
-        Err(e) => eprintln!("wc3-launcher: no memory for the game ({e}): it runs by wc3-run"),
+        Err(e) => eprintln!("wc3-launcher: no memory for the game ({e}): it runs in a process of its own"),
     }
 }
 

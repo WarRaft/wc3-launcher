@@ -1,11 +1,11 @@
 //! A report of each run of the game, to send when it stops: a file in
 //! `<the settings folder>/logs` (`game-<UTC time>.txt`, the newest 20
 //! kept), the run's facts at its top (the launcher, the system, the game's
-//! folder and Game.dll's version, wc3-run, its settings), then everything
+//! folder and Game.dll's version, what runs it, its settings), then everything
 //! wc3-run says (its log, and when guest code faults its report:
 //! `wc3_run::crash`), then how the game ended.
 //!
-//! wc3-run in a process of its own: its output read through pipes (also
+//! The game in a process of its own: its output read through pipes (also
 //! written to the launcher's own stderr: a terminal sees it as before),
 //! its end waited for; ended by a signal or an error code, the window says
 //! so with the report's path ([`stopped`]). The game in the launcher's
@@ -98,7 +98,7 @@ fn new(game: &Path, env: &[(&str, String)], in_process: bool) -> Option<(PathBuf
     if in_process {
         let _ = writeln!(f, "{IN_PROCESS}");
     } else {
-        let _ = writeln!(f, "wc3-run: {}", crate::wc3_run().map_or("not found".into(), |p| p.display().to_string()));
+        let _ = writeln!(f, "the game by {}", crate::other_run().map_or("the launcher's own process for it".into(), |p| p.display().to_string()));
     }
     for (k, v) in env {
         let _ = writeln!(f, "{k}={v}");
@@ -134,7 +134,7 @@ fn why(status: std::process::ExitStatus) -> String {
     }
 }
 
-/// `cmd` (wc3-run with the game's folder `game`, `env` its settings) started, its
+/// `cmd` (the game with its folder `game`, `env` its settings) started, its
 /// output in a report and on the launcher's stderr, its end written there:
 /// a stop not by the game's own leave kept for the window ([`stopped`]).
 /// What it gives: whether it still runs.

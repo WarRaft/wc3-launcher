@@ -22,7 +22,7 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
 - **Package:** `./bundle.sh` (macOS .app), `./installer.sh` (Windows NSIS),
   `./deb.sh` (Linux .deb), `./appimage.sh` (Linux AppImage). **Release:** `./publish.sh [version]` — bumps,
   commits, tags `v<version>`, pushes; `.github/workflows/release.yml`
-  builds wc3-run and the installers (the .app on an Intel Mac, MinGW
+  builds the launcher and the installers (the .app on an Intel Mac, MinGW
   for Windows, the .deb and the AppImage on Ubuntu 22.04, x86-64 and
   ARM64: `ubuntu-22.04-arm`), notes = GitHub's commit list;
   the script waits and says where the release is or what failed.
@@ -30,10 +30,11 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   (`WARRAFT_TOKEN`; game folder from settings or `WC3_GAME`) prints the
   lobby as it changes; `--start` (owner) starts once two are in with the
   map.
-- **`wc3-launcher run <folder> [arguments]`** — wc3-run with the
-  launcher's settings (`WC3RUN_REGISTRY`, the graphics; a variable the
+- **`wc3-launcher run <folder> [arguments]`** — the game alone, as
+  wc3-run plays it, with the launcher's settings (`WC3RUN_REGISTRY`, the graphics; a variable the
   caller set stays).
-- **Env:** `WARRAFT_URL` (default https://warraft.org), `WC3_RUN`,
+- **Env:** `WARRAFT_URL` (default https://warraft.org), `WC3_RUN` (another
+  wc3-run instead of the launcher's own),
   `WC3_LAUNCHER_NO_UPDATE=1` (not asked at start), `WC3_LAUNCHER_LANG=en|ru|zh`, `WC3_LAUNCHER_PLAY=1` (Play
   pressed once at the start: the game in the window with no clicks, for
   tests), `WC3_LAUNCHER_THEME=dark|light`
@@ -56,15 +57,19 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   is started at its map's loading with no menu (`WC3RUN_JOIN`).
 - **A player is the user and this window:** a seat made at random when the
   launcher starts, so one account can play in several windows or machines.
-- **macOS: one process from lobby to game end.** wc3-run is a library run
+- **One program:** wc3-run is a library in the launcher, never a second
+  file beside it. A game not in the window is the launcher's own process
+  for it (`wc3-launcher run`).
+- **One process from lobby to game end.** The game runs
   in the launcher's process on the main thread (from a window timer),
   drawing in a view of the window and taking its events
   (wc3-run `host/embed.rs`); the site's connection is never handed over and
   launcher views can lie over the game (later: global chat). The game's
   memory (low 4 GB) is reserved first of all, before AppKit
   (`game::prepare`). When a game ends the launcher re-execs itself (same
-  pid): a run leaves state in the process. Windows, Linux and `join`:
-  wc3-run in a process of its own (in-window there next).
+  pid): a run leaves state in the process. `join`, and a window
+  that can't have the game in it (no memory, no surface): a process of its
+  own.
 - **Words** in three languages (`text.rs`, `graphics.rs`): English,
   Russian, Chinese (Simplified). `WC3_LAUNCHER_LANG=en|ru|zh`, else
   `launcher.bni`'s `[launcher] language`, else the system's (Russian also
@@ -212,19 +217,19 @@ new process). Play without a lobby shows the game at once. Each system:
   loading screen is up.
 - **Leave** leaves the lobby (or the game: DECREATEGAME). **Host** (signed
   in): a site map hosted by the bot and joined.
-- **wc3-run is looked for:** `WC3_RUN`, beside the launcher, `PATH`, the
-  wc3 settings folder (a developer links their build there).
+- **A developer's wc3-run** instead of the launcher's own: `WC3_RUN`, for a
+  game in a process of its own.
 
 ## Reference: wc3-run for other tools
 
 VS Code's Test Map and the MCP server look for wc3-run on `PATH` and in
 `~/.local/share/wc3/wc3-run` (macOS `~/Library/Application
-Support/wc3/wc3-run`; wc3-rs `find_wc3_run`). The launcher carries it
-inside itself (an AppImage's mount, an .app), so at each start it leaves a
-script there (`tools.rs`): `exec <the launcher> run "$@"`, an AppImage by
+Support/wc3/wc3-run`; wc3-rs `find_wc3_run`). The launcher is one
+itself (`wc3-launcher run`), but where it is nobody knows, so at each
+start it leaves a script there (`tools.rs`): `exec <the launcher> run "$@"`, an AppImage by
 its own file. Written when it differs (the launcher moved); anything there
-not ours (a developer's link) is left; not written by a build with no
-wc3-run beside it, nor with `WC3_LAUNCHER_SETTINGS`. Windows needs none.
+not ours (a developer's link) is left; not written by a developer's
+build (cargo's `release/`, `debug/`), nor with `WC3_LAUNCHER_SETTINGS`. Windows needs none.
 
 ## Reference: sign-in, settings, platform
 
@@ -266,28 +271,27 @@ wc3-run beside it, nor with `WC3_LAUNCHER_SETTINGS`. Windows needs none.
   `org.warraft.Game`). Run from the .deb, it writes none and removes those
   an earlier run wrote. Run as an AppImage, `Exec` is the AppImage's file
   (`$APPIMAGE`), not the mount it runs from.
-- **.app** (`bundle.sh`): `target/release/Warcraft III.app` — launcher and
-  wc3-run (`$WC3_RUN`, else `../wc3-run/target/release/wc3-run`), icon,
+- **.app** (`bundle.sh`): `target/release/Warcraft III.app` — the launcher, icon,
   `Info.plist` (`org.warraft.Launcher`,
   `Cargo.toml`'s version), ad hoc signed.
 - **Windows installer** (`installer.sh`, NSIS `makensis` +
-  `x86_64-pc-windows-gnu`, any system): `target/wc3-launcher-setup.exe`
-  with wc3-run.exe (`$WC3_RUN_EXE`, else ../wc3-run's build). Per user, no
+  `x86_64-pc-windows-gnu`, any system): `target/wc3-launcher-setup.exe`.
+  Per user, no
   admin: `%LOCALAPPDATA%\Programs\Warcraft III Launcher`, Start menu
   shortcut (desktop if asked), uninstaller in Settings → Apps; English,
   Russian, Ukrainian, Belarusian; `/S` silent, `/R` the launcher started
   after (an update).
 - **.deb** (`deb.sh`, `dpkg-deb`): `target/wc3-launcher_<version>_<arch>.deb`
   (amd64, arm64: the system's)
-  — launcher and wc3-run in `/usr/lib/wc3-launcher`,
+  — the launcher in `/usr/lib/wc3-launcher`,
   `/usr/games/wc3-launcher`, entries and icon in `/usr/share`. Depends on
-  GTK 4.6, glibc 2.35, and what wc3-run loads: ALSA, Vulkan, Wayland or
+  GTK 4.6, glibc 2.35, and what the game loads: ALSA, Vulkan, Wayland or
   X11, xkbcommon.
 - **AppImage** (`appimage.sh`): `target/wc3-launcher-<version>-<arch>.AppImage`
   (x86_64, aarch64: the system's), any distribution with glibc ≥ 2.35, no
   install. linuxdeploy (fetched into `target/linuxdeploy`, or
-  `$LINUXDEPLOY_DIR`) with its GTK plugin carries GTK 4 and what the two
-  link; Vulkan, Wayland or X11 and xkbcommon stay the system's (wc3-run
+  `$LINUXDEPLOY_DIR`) with its GTK plugin carries GTK 4 and what it
+  links; Vulkan, Wayland or X11 and xkbcommon stay the system's (the game
   loads them itself: a driver must match its system). Tools run without
   FUSE (`APPIMAGE_EXTRACT_AND_RUN`).
 

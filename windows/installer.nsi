@@ -1,11 +1,11 @@
 ; The Windows installer (NSIS 3, made by installer.sh): for the user alone,
 ; no administrator: %LOCALAPPDATA%\Programs\Warcraft III Launcher, the
-; launcher and wc3-run beside it, a Start menu shortcut (a desktop one if
+; launcher (the game, wc3-run, in it), a Start menu shortcut (a desktop one if
 ; asked), the uninstaller in Settings > Apps. /S /R: silent, the launcher
 ; started after (the launcher's own update). The settings (%APPDATA%\wc3)
 ; stay: other wc3 tools read them too.
 ;
-; Given by installer.sh: VERSION, LAUNCHER, RUN (the two .exe), OUT.
+; Given by installer.sh: VERSION, LAUNCHER (the .exe), OUT.
 
 Unicode true
 ManifestDPIAware true
@@ -87,7 +87,8 @@ Section
     Goto wait
     free:
     File "/oname=wc3-launcher.exe" "${LAUNCHER}"
-    File "/oname=wc3-run.exe" "${RUN}"
+    ; Beside it up to 0.0.19.
+    Delete "$INSTDIR\wc3-run.exe"
     WriteUninstaller "$INSTDIR\uninstall.exe"
     CreateShortcut "$SMPROGRAMS\Warcraft III.lnk" "$INSTDIR\wc3-launcher.exe"
 

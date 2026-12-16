@@ -1,20 +1,17 @@
 #!/bin/sh
-# macOS: target/release/Warcraft III.app — the launcher, wc3-run beside it
-# (the launcher looks there first), the icon, Info.plist; signed ad hoc.
-# wc3-run: $WC3_RUN, else ../wc3-run built for release (cargo build there).
+# macOS: target/release/Warcraft III.app — the launcher
+# (the game, wc3-run, in it), the icon, Info.plist; signed ad hoc.
 set -eu
 cd "$(dirname "$0")"
 
 [ "$(uname)" = Darwin ] || { echo "bundle.sh: macOS only" >&2; exit 1; }
-run=${WC3_RUN:-../wc3-run/target/release/wc3-run}
-[ -x "$run" ] || { echo "bundle.sh: no wc3-run at $run (build ../wc3-run, or set WC3_RUN)" >&2; exit 1; }
 
 cargo build --release
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app="target/release/Warcraft III.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/wc3-launcher "$run" "$app/Contents/MacOS/"
+cp target/release/wc3-launcher "$app/Contents/MacOS/"
 
 cp icon/launcher.icns "$app/Contents/Resources/launcher.icns"
 
@@ -40,6 +37,5 @@ cat > "$app/Contents/Info.plist" <<EOF
 EOF
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
-codesign --force --sign - "$app/Contents/MacOS/wc3-run"
 codesign --force --sign - "$app"
 echo "$app"

@@ -163,19 +163,25 @@ pub fn check(folder: &Path) -> Game {
     if version[..2] == [1, 26] { Game::Ready(version, folder.to_path_buf()) } else { Game::Other(version) }
 }
 
-/// wc3-run: `WC3_RUN`, beside the launcher (they ship together), on
-/// `PATH`, in the settings folder for wc3 (where a developer links their
-/// build).
-pub fn wc3_run() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "wc3-run.exe" } else { "wc3-run" };
-    if let Some(w) = std::env::var_os("WC3_RUN").map(PathBuf::from).filter(|w| w.is_file()) {
-        return Some(w);
-    }
-    let mut places: Vec<PathBuf> = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).into_iter().collect();
-    places.extend(std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default());
-    places.extend(settings_folder());
-    // Not our own script of that name: it calls the launcher.
-    places.into_iter().map(|d| d.join(name)).find(|w| w.is_file() && !tools::is_ours(w))
+/// Another wc3-run to play by instead of the launcher's own: `WC3_RUN` (a
+/// developer's build). Not our script of that name: it calls the launcher.
+pub fn other_run() -> Option<PathBuf> {
+    std::env::var_os("WC3_RUN").map(PathBuf::from).filter(|w| w.is_file() && !tools::is_ours(w))
+}
+
+/// The game in `folder` in a process of its own: the launcher itself
+/// (`wc3-launcher run`), or [`other_run`].
+fn game_process(folder: &Path, env: &[(&'static str, String)]) -> Result<std::process::Command, String> {
+    let mut c = match other_run() {
+        Some(w) => std::process::Command::new(w),
+        None => {
+            let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+            c.arg("run");
+            c
+        }
+    };
+    c.arg(folder).envs(env.iter().map(|(k, v)| (*k, v))).current_dir(folder);
+    Ok(c)
 }
 
 /// The game's environment: `own` (the lobby's) and the graphics chosen
@@ -191,16 +197,15 @@ fn game_env(own: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
     env
 }
 
-/// The game started by wc3-run (its own process: the launcher stays).
+/// The game started: in the window, else in a process of its own (the
+/// launcher stays).
 pub fn play(folder: &Path) -> Result<(), String> {
     let env = game_env(Vec::new());
     if game::in_window() {
         game::ask(folder.to_path_buf(), env);
         return Ok(());
     }
-    let run = wc3_run().ok_or_else(|| text::t(text::Key::NoWc3Run).to_string())?;
-    let mut c = std::process::Command::new(run);
-    c.arg(folder).envs(env.iter().map(|(k, v)| (*k, v))).current_dir(folder);
+    let c = game_process(folder, &env)?;
     report::spawn(c, folder, &env).map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -218,9 +223,7 @@ pub fn play_once(folder: &Path, name: &str, udp: u16) -> Result<(), String> {
     if g.as_ref().is_some_and(|r| r.load(std::sync::atomic::Ordering::Relaxed)) {
         return Ok(());
     }
-    let run = wc3_run().ok_or_else(|| text::t(text::Key::NoWc3Run).to_string())?;
-    let mut c = std::process::Command::new(run);
-    c.arg(folder).envs(env.iter().map(|(k, v)| (*k, v))).current_dir(folder);
+    let c = game_process(folder, &env)?;
     *g = Some(report::spawn(c, folder, &env).map_err(|e| e.to_string())?);
     Ok(())
 }
@@ -272,21 +275,20 @@ pub fn status(game: Option<&Path>) -> (String, bool) {
         None => (text::t(Key::ChooseFolder).to_string(), false),
         Some(Game::NotTheGame) => (text::t(Key::NotTheGame).to_string(), false),
         Some(Game::Other(ver)) => (text::t(Key::OtherVersion).replace("{v}", &v(ver)), false),
-        Some(Game::Ready(ver, _)) if !game::in_window() && wc3_run().is_none() => (format!("{} {}", text::t(Key::Ready).replace("{v}", &v(ver)), text::t(Key::NoWc3Run)), false),
         Some(Game::Ready(ver, _)) => (text::t(Key::Ready).replace("{v}", &v(ver)), true),
     }
 }
 
 fn main() {
-    // `wc3-launcher run <folder> [arguments]`: wc3-run with the launcher's
-    // settings (the script the other tools find: `tools.rs`).
+    // The game runs on the main thread (game.rs): its stack 64 MB (Linux:
+    // the limit raised, started again once; macOS and Windows: build.rs).
+    wc3_run::os::big_stack();
+    // `wc3-launcher run <folder> [arguments]`: the game alone, as wc3-run
+    // plays it, with the launcher's settings (`tools.rs`).
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("run") {
         std::process::exit(tools::run(&args[2..]));
     }
-    // The game runs on the main thread (game.rs): its stack 64 MB (Linux:
-    // the limit raised, started again once; macOS and Windows: build.rs).
-    wc3_run::os::big_stack();
     // `wc3-launcher join <game> [--start]`: a site's game joined without
     // the window, as its Join does (`WARRAFT_TOKEN`; the game's folder the
     // settings', or `WC3_GAME`): the lobby printed as it changes, the game

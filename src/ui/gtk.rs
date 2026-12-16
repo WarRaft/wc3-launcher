@@ -1382,7 +1382,7 @@ fn start_game(ui: &Rc<Ui>, a: crate::game::Asked) {
     let kind = match handles(&display, &surface) {
         Some(k) => k,
         None => {
-            eprintln!("wc3-launcher: neither Wayland's nor X11's window: the game by wc3-run");
+            eprintln!("wc3-launcher: neither Wayland's nor X11's window: the game in a process of its own");
             return;
         }
     };
