@@ -157,6 +157,17 @@ fn texture(p: &crate::lobby::Image) -> gtk::gdk::Texture {
     gtk::gdk::MemoryTexture::new(side as i32, side as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &bytes, side as usize * 4).upcast()
 }
 
+/// A picture's place, `side` square: it lies over a box of that size, as
+/// alone it asks for its image's own size (and a card grows with it).
+fn picture(side: i32) -> (gtk::Overlay, gtk::Picture) {
+    let place = gtk::Box::builder().width_request(side).height_request(side).build();
+    let over = gtk::Overlay::builder().child(&place).overflow(gtk::Overflow::Hidden).build();
+    over.add_css_class("picture");
+    let picture = gtk::Picture::builder().can_shrink(true).build();
+    over.add_overlay(&picture);
+    (over, picture)
+}
+
 /// The cards', the badge's, the pictures' and what's going on's looks.
 const CSS: &str = "
 .card { border-radius: 10px; padding: 6px; background: alpha(currentColor, 0.06); }
@@ -330,8 +341,8 @@ impl Ui {
         }
     }
 
-    /// The maps' cards made again (the list or its games changed), three
-    /// in a row; with none, why.
+    /// The maps' cards made again (the list or its games changed);
+    /// with none, why.
     fn draw_cards(self: &Rc<Self>) {
         let cards = common::cards(&self.map_list.borrow(), &self.all_games.borrow());
         let asked = common::Asked {
@@ -351,9 +362,8 @@ impl Ui {
         }
         let mut views = Vec::new();
         for c in &cards {
-            let picture = gtk::Picture::builder().can_shrink(true).width_request(CARD_PICTURE).height_request(CARD_PICTURE).build();
-            let over = gtk::Overlay::builder().child(&picture).halign(gtk::Align::Center).overflow(gtk::Overflow::Hidden).build();
-            over.add_css_class("picture");
+            let (over, picture) = picture(CARD_PICTURE);
+            over.set_halign(gtk::Align::Center);
             let badge = gtk::Label::builder().label(common::badge(c)).halign(gtk::Align::Start).valign(gtk::Align::Start).margin_start(6).margin_top(6).build();
             badge.add_css_class("badge");
             over.add_overlay(&badge);
@@ -802,9 +812,9 @@ fn build(app: &gtk::Application) {
     let no_maps = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).build();
     no_maps.add_css_class("dim-label");
     browse.append(&no_maps);
-    // The cards: three in a row, fewer in a narrow window (made as the
-    // maps come).
-    let cards_grid = gtk::FlowBox::builder().homogeneous(true).min_children_per_line(1).max_children_per_line(3).selection_mode(gtk::SelectionMode::None).row_spacing(12).column_spacing(12).valign(gtk::Align::Start).build();
+    // The cards: tiles from the left, as many in a row as the window has
+    // room for (made as the maps come).
+    let cards_grid = gtk::FlowBox::builder().homogeneous(true).min_children_per_line(1).max_children_per_line(24).selection_mode(gtk::SelectionMode::None).row_spacing(12).column_spacing(12).halign(gtk::Align::Start).valign(gtk::Align::Start).build();
     browse.append(&gtk::ScrolledWindow::builder().child(&cards_grid).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build());
 
     // A map's page: back, its name, what it is, its picture and
@@ -820,10 +830,8 @@ fn build(app: &gtk::Application) {
     map_facts.add_css_class("dim-label");
     map_view.append(&map_facts);
     let about = gtk::Box::new(gtk::Orientation::Horizontal, 14);
-    let map_image = gtk::Picture::builder().can_shrink(true).width_request(MAP_PICTURE).height_request(MAP_PICTURE).build();
-    let framed = gtk::Box::builder().valign(gtk::Align::Start).overflow(gtk::Overflow::Hidden).build();
-    framed.add_css_class("picture");
-    framed.append(&map_image);
+    let (framed, map_image) = picture(MAP_PICTURE);
+    framed.set_valign(gtk::Align::Start);
     let map_text = gtk::Label::builder().xalign(0.0).yalign(0.0).valign(gtk::Align::Start).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).lines(10).ellipsize(gtk::pango::EllipsizeMode::End).hexpand(true).width_chars(10).max_width_chars(60).selectable(true).build();
     about.append(&framed);
     about.append(&map_text);
