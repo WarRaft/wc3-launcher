@@ -14,6 +14,7 @@ mod lobby;
 mod report;
 mod signin;
 mod text;
+mod tools;
 mod ui;
 mod update;
 
@@ -173,7 +174,8 @@ pub fn wc3_run() -> Option<PathBuf> {
     let mut places: Vec<PathBuf> = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).into_iter().collect();
     places.extend(std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default());
     places.extend(settings_folder());
-    places.into_iter().map(|d| d.join(name)).find(|w| w.is_file())
+    // Not our own script of that name: it calls the launcher.
+    places.into_iter().map(|d| d.join(name)).find(|w| w.is_file() && !tools::is_ours(w))
 }
 
 /// The game's environment: `own` (the lobby's) and the graphics chosen
@@ -276,6 +278,12 @@ pub fn status(game: Option<&Path>) -> (String, bool) {
 }
 
 fn main() {
+    // `wc3-launcher run <folder> [arguments]`: wc3-run with the launcher's
+    // settings (the script the other tools find: `tools.rs`).
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("run") {
+        std::process::exit(tools::run(&args[2..]));
+    }
     // The game runs on the main thread (game.rs): its stack 64 MB (Linux:
     // the limit raised, started again once; macOS and Windows: build.rs).
     wc3_run::os::big_stack();
@@ -283,7 +291,6 @@ fn main() {
     // the window, as its Join does (`WARRAFT_TOKEN`; the game's folder the
     // settings', or `WC3_GAME`): the lobby printed as it changes, the game
     // started after the countdown; `--start` (the owner) starts it.
-    let args: Vec<String> = std::env::args().collect();
     // `wc3-launcher sign-in`: Sign in without the window, the page's
     // address printed (to open in any browser); the token kept in the
     // settings as the window's.
@@ -338,6 +345,7 @@ fn main() {
     update::at_start();
     #[cfg(target_os = "linux")]
     desktop::install();
+    tools::install();
     game::prepare();
     drive::start();
     ui::run();

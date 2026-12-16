@@ -12,7 +12,8 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   hidden tag sets; each system's file only draws it); `src/game.rs` (the
   game in the window; `game::prepare`, `game::join::hiding`);
   `src/lobby.rs`; `src/signin.rs`; `src/desktop.rs` (Linux entries);
-  `src/report.rs` (each run's report);
+  `src/report.rs` (each run's report); `src/tools.rs` (wc3-run for Test
+  Map);
   `src/text.rs` (words); `build.rs` (linked as wc3-run's).
 - **Build:** `cargo build --release`, beside bni-rs and parser-rs (path
   deps). Linux: GTK ≥ 4.6 (Ubuntu 22.04) and `libgtk-4-dev`. Windows: the
@@ -29,6 +30,9 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   (`WARRAFT_TOKEN`; game folder from settings or `WC3_GAME`) prints the
   lobby as it changes; `--start` (owner) starts once two are in with the
   map.
+- **`wc3-launcher run <folder> [arguments]`** — wc3-run with the
+  launcher's settings (`WC3RUN_REGISTRY`, the graphics; a variable the
+  caller set stays).
 - **Env:** `WARRAFT_URL` (default https://warraft.org), `WC3_RUN`,
   `WC3_LAUNCHER_NO_UPDATE=1` (not asked at start), `WC3_LAUNCHER_LANG=en|ru|zh`, `WC3_LAUNCHER_PLAY=1` (Play
   pressed once at the start: the game in the window with no clicks, for
@@ -210,6 +214,17 @@ new process). Play without a lobby shows the game at once. Each system:
   in): a site map hosted by the bot and joined.
 - **wc3-run is looked for:** `WC3_RUN`, beside the launcher, `PATH`, the
   wc3 settings folder (a developer links their build there).
+
+## Reference: wc3-run for other tools
+
+VS Code's Test Map and the MCP server look for wc3-run on `PATH` and in
+`~/.local/share/wc3/wc3-run` (macOS `~/Library/Application
+Support/wc3/wc3-run`; wc3-rs `find_wc3_run`). The launcher carries it
+inside itself (an AppImage's mount, an .app), so at each start it leaves a
+script there (`tools.rs`): `exec <the launcher> run "$@"`, an AppImage by
+its own file. Written when it differs (the launcher moved); anything there
+not ours (a developer's link) is left; not written by a build with no
+wc3-run beside it, nor with `WC3_LAUNCHER_SETTINGS`. Windows needs none.
 
 ## Reference: sign-in, settings, platform
 
