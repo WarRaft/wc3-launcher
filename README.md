@@ -91,7 +91,13 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   linuxdeploy's hook forces Adwaita and X11, `appimage.sh` takes that
   out); light or dark by the settings portal, and the colours desktop
   tools write in `gtk-4.0/gtk.css` under libadwaita's names
-  (`window_bg_color` …) are the launcher's (`ui/gtk_theme.rs`); Windows' controls have none: `ui/windows.rs` reads
+  (`window_bg_color` …) are the launcher's (`ui/gtk_theme.rs`); libadwaita
+  1.6's way (`--window-bg-color`, `@media (prefers-color-scheme: dark)`,
+  `rgb(r g b / a)`), which GTK before 4.16 doesn't read, is read by the
+  launcher (`colors.rs` `css_colors`, the `@import`s followed) and given
+  to GTK under the old names, GTK's warnings of it said in one line
+  (`gtk.css: N rules this GTK can't read`; checked on the Linux VM, GTK
+  4.6); Windows' controls have none: `ui/windows.rs` reads
   `AppsUseLightTheme`, sets Explorer's dark themes (`DarkMode_Explorer`,
   `DarkMode_CFD`, uxtheme's `SetPreferredAppMode`/`AllowDarkModeForWindow`
   by ordinal), the title bar by DWM, the backgrounds and text by
@@ -150,13 +156,18 @@ at the side's bottom: Rules):
     game, taken out again when the launcher starts again). **The launcher's
     colours on the site** (`[launcher] colors_to_site=1`, off by
     default): the look the launcher is in (`colors.rs` `Look`: dark or
-    light, the window's background, the accent: macOS the appearance's
-    `windowBackgroundColor` and `controlAccentColor`; GTK libadwaita's
-    `window_bg_color`, `accent_bg_color`, a desktop's own (yami, matugen
-    ...) among them; Windows the theme's background and DWM's
-    `AccentColor`) put in the signed-in user's warraft.org theme
-    (`PUT /api/me/theme`): its scheme's background and accent, the other
-    scheme and the mode as the account has them. Sent at start, at
+    light and its palette: the window's background, the panels', the
+    text, the accent, the borders; macOS the appearance's
+    `windowBackgroundColor`, `controlBackgroundColor`, `labelColor`,
+    `controlAccentColor`, `separatorColor`; GTK libadwaita's
+    `window_bg_color`, `sidebar_bg_color` / `view_bg_color`,
+    `window_fg_color`, `accent_color` / `accent_bg_color`, `borders`, a
+    desktop's own (yami, matugen ...) among them; Windows the theme's
+    background, fields and text and DWM's `AccentColor`) put in the
+    signed-in user's warraft.org theme (`PUT /api/me/theme`): its
+    scheme's palette (`palette-dark` / `palette-light`: the site shows it
+    as it is), background and accent; the other scheme and the mode as
+    the account has them. Sent at start, at
     sign-in and when the look changes; said in the side's line.
   - **Reports** — a report of each run of the game (`report.rs`), to
     send when it stops: `<settings folder>/logs/game-<UTC time>.txt`, the

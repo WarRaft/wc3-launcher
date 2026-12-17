@@ -178,8 +178,8 @@ struct Row {
 }
 
 /// The launcher's look (colors.rs): the appearance it's in (the
-/// system's), the window's background and the accent (System Settings >
-/// Appearance) as sRGB in it.
+/// system's), the window's background, the lists', the text, the
+/// separators and the accent (System Settings > Appearance) as sRGB in it.
 fn look(mtm: MainThreadMarker) -> crate::colors::Look {
     use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColorSpace};
     let app = NSApplication::sharedApplication(mtm);
@@ -200,12 +200,13 @@ fn look(mtm: MainThreadMarker) -> crate::colors::Look {
         c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()).map_or([0, 0, 0], |c| [c.redComponent(), c.greenComponent(), c.blueComponent()].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
     };
     let (back, accent) = (rgb(NSColor::windowBackgroundColor()), rgb(NSColor::controlAccentColor()));
+    let (block, text, border) = (rgb(NSColor::controlBackgroundColor()), rgb(NSColor::labelColor()), rgb(NSColor::separatorColor()));
     // SAFETY: as above.
     #[allow(deprecated)]
     unsafe {
         NSAppearance::setCurrentAppearance(was.as_deref())
     };
-    crate::colors::Look { dark, back, accent }
+    crate::colors::Look { dark, back, block, text, accent, border }
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {

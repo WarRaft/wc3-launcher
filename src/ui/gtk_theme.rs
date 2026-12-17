@@ -8,7 +8,10 @@
 //!   under libadwaita's names (`window_bg_color`, `accent_bg_color` ...),
 //!   which GTK 4's own theme doesn't read: laid over it here, each where
 //!   it's defined. The user's own rules there still win (their priority is
-//!   higher).
+//!   higher). libadwaita 1.6's way (`--window-bg-color`, `@media
+//!   (prefers-color-scheme: dark)`), which GTK before 4.16 doesn't read,
+//!   is read by the launcher itself (colors.rs `css_colors`) and given to
+//!   GTK under the old names; GTK's complaints of it said as one line.
 
 use gtk::prelude::*;
 use gtk4 as gtk;
@@ -60,16 +63,60 @@ fn prefer(scheme: Option<u32>) {
     }
 }
 
-/// The launcher's look (colors.rs): the window's background and the
-/// accent as its theme has them (libadwaita's names, a desktop's own
-/// colours among them, else GTK's own theme's), dark or light by the
-/// background.
-pub fn look(window: &gtk::ApplicationWindow) -> crate::colors::Look {
+/// The user's theme CSS (`$XDG_CONFIG_HOME/gtk-4.0/gtk.css`, its
+/// `@import`s from its folder): its colours by name (colors.rs
+/// `css_colors`), the scheme GTK's in.
+fn desktop_colors() -> std::collections::HashMap<String, [u8; 3]> {
+    let dir = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))).map(|c| c.join("gtk-4.0"));
+    let Some(dir) = dir else { return Default::default() };
+    let Ok(css) = std::fs::read_to_string(dir.join("gtk.css")) else { return Default::default() };
+    let dark = gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme());
+    crate::colors::css_colors(&css, dark, &|p: &str| std::fs::read_to_string(dir.join(p.trim_start_matches("file://"))).ok())
+}
+
+/// A colour of the theme by the first of `names` it has: the user's CSS
+/// as the launcher reads it, else as GTK does.
+fn named(window: &gtk::ApplicationWindow, desktop: &std::collections::HashMap<String, [u8; 3]>, names: &[&str]) -> Option<[u8; 3]> {
     #[allow(deprecated)]
     let ctx = window.style_context();
-    #[allow(deprecated)]
-    let color = |names: &[&str], or: [u8; 3]| names.iter().find_map(|n| ctx.lookup_color(n)).map_or(or, |c| [c.red(), c.green(), c.blue()].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
-    crate::colors::Look::of_colors(color(&["window_bg_color", "theme_bg_color"], [0xf6, 0xf5, 0xf4]), color(&["accent_bg_color", "theme_selected_bg_color"], [0x35, 0x84, 0xe4]))
+    names.iter().find_map(|n| {
+        #[allow(deprecated)]
+        let gtk = || ctx.lookup_color(n).map(|c| [c.red(), c.green(), c.blue()].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+        desktop.get(*n).copied().or_else(gtk)
+    })
+}
+
+/// The launcher's look (colors.rs): the window's background, the panels',
+/// the text, the accent and the borders as its theme has them
+/// (libadwaita's names, a desktop's own colours among them, else GTK's own
+/// theme's), dark or light by the background.
+pub fn look(window: &gtk::ApplicationWindow) -> crate::colors::Look {
+    let d = desktop_colors();
+    let c = |names: &[&str]| named(window, &d, names);
+    crate::colors::Look::of_colors(
+        c(&["window_bg_color", "theme_bg_color"]).unwrap_or([0xf6, 0xf5, 0xf4]),
+        c(&["accent_color", "accent_bg_color", "theme_selected_bg_color"]).unwrap_or([0x35, 0x84, 0xe4]),
+        c(&["sidebar_bg_color", "view_bg_color", "card_bg_color", "theme_base_color"]),
+        c(&["window_fg_color", "theme_fg_color"]),
+        c(&["borders", "border_color", "unfocused_borders"]),
+    )
+}
+
+/// GTK's complaints of the user's theme CSS (newer libadwaita's syntax it
+/// doesn't read): counted, said once as one line (`install`), not each.
+static THEME_ERRORS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Before GTK starts: its "Theme parser error" warnings counted, the rest
+/// written as GLib does.
+pub fn count_theme_errors() {
+    gtk::glib::log_set_writer_func(|level, fields| {
+        let message = fields.iter().find(|f| f.key() == "MESSAGE").and_then(|f| f.value_str());
+        if level == gtk::glib::LogLevel::Warning && message.is_some_and(|m| m.starts_with("Theme parser error")) {
+            THEME_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return gtk::glib::LogWriterOutput::Handled;
+        }
+        gtk::glib::log_writer_default(level, fields)
+    });
 }
 
 /// The desktop's look taken by `window`'s display, after the launcher's
@@ -93,8 +140,22 @@ pub fn install(window: &gtk::ApplicationWindow) {
             }
         });
     }
+    // The colours GTK didn't take of the user's CSS (libadwaita 1.6's
+    // `--window-bg-color` ...) given to it under libadwaita's old names.
+    let desktop = desktop_colors();
     #[allow(deprecated)]
-    let rules = css(|n| window.style_context().lookup_color(n).is_some());
+    let known = |n: &str| window.style_context().lookup_color(n).is_some();
+    let mut defined: Vec<&String> = desktop.keys().filter(|n| !known(n)).collect();
+    defined.sort();
+    let mut rules: String = defined.iter().map(|n| {
+        let c = desktop[*n];
+        format!("@define-color {n} #{:02x}{:02x}{:02x};\n", c[0], c[1], c[2])
+    }).collect();
+    rules += &css(|n| known(n) || desktop.contains_key(n));
+    let errors = THEME_ERRORS.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if errors > 0 {
+        eprintln!("gtk.css: {errors} rules this GTK ({}.{}) can't read (a newer libadwaita's); its colours read by the launcher: {}", gtk::major_version(), gtk::minor_version(), desktop.len());
+    }
     if !rules.is_empty() {
         let p = gtk::CssProvider::new();
         p.load_from_data(&rules);

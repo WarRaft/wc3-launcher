@@ -1356,6 +1356,7 @@ pub fn run() {
         // SAFETY: before GTK and the launcher's threads.
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     }
+    super::gtk_theme::count_theme_errors();
     let app = gtk::Application::builder().application_id("org.warraft.Launcher").build();
     app.connect_activate(build);
     // GTK reads no arguments of ours.

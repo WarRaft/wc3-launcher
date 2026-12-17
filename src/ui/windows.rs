@@ -248,7 +248,7 @@ fn system_dark() -> bool {
 }
 
 /// The launcher's look (colors.rs): the system's dark or light, the
-/// window's background as it's drawn, the accent (Settings >
+/// window's background, its fields and text as they're drawn, the accent (Settings >
 /// Personalization > Colors: DWM's `AccentColor`, 0xAABBGGRR).
 fn look() -> crate::colors::Look {
     let dark = system_dark();
@@ -259,7 +259,8 @@ fn look() -> crate::colors::Look {
     // Windows' own blue when none is said.
     let accent = if got == ERROR_SUCCESS { v } else { 0x00D4_7800 };
     let rgb = |c: u32| [(c & 0xFF) as u8, (c >> 8 & 0xFF) as u8, (c >> 16 & 0xFF) as u8];
-    crate::colors::Look { dark, back: rgb(back), accent: rgb(accent) }
+    let (text, field) = if dark { (DARK_TEXT.0, DARK_FIELD.0) } else { unsafe { (GetSysColor(COLOR_WINDOWTEXT), GetSysColor(COLOR_WINDOW)) } };
+    crate::colors::Look::of_colors(rgb(back), rgb(accent), Some(rgb(field)), Some(rgb(text)), None)
 }
 
 /// The theme read again; whether it changed.
