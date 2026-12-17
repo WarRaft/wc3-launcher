@@ -111,11 +111,9 @@ pub fn sign_in(shown: impl Fn(&str, Result<(), String>)) -> Result<String, Strin
 pub struct Me {
     pub id: String,
     pub name: String,
-    /// The site's theme kept with the account, if one is.
-    pub theme: Option<crate::colors::SiteTheme>,
 }
 
-/// Who the token is (`/api/me`): the user's id, name, theme; `Ok(None)` if
+/// Who the token is (`/api/me`): the user's id and name; `Ok(None)` if
 /// the site says the token is no good (401, 403: revoked), an error if the
 /// site couldn't be asked (no network, a timeout, the site down): the
 /// token kept then, not a sign-out.
@@ -130,7 +128,7 @@ pub fn me(token: &str) -> Result<Option<Me>, String> {
     let v: Value = r.body_mut().read_json().map_err(|e| e.to_string())?;
     let id = v["id"].as_str().ok_or("no id")?.to_string();
     let name = v["name"].as_str().filter(|n| !n.is_empty()).or(v["username"].as_str()).unwrap_or(&id).to_string();
-    Ok(Some(Me { id, name, theme: crate::colors::SiteTheme::of(&v["theme"]) }))
+    Ok(Some(Me { id, name }))
 }
 
 fn url_encode(s: &str) -> String {

@@ -663,9 +663,8 @@ pub struct View {
     pub maps: Vec<SiteMap>,
     /// The maps' answers so far (none yet: not "no maps").
     pub maps_answered: u64,
-    /// The signed-in user's name, and the site's theme they keep.
+    /// The signed-in user's name.
     pub user: Option<String>,
-    pub site_theme: Option<crate::colors::SiteTheme>,
     /// What was done last (an error too).
     pub said: String,
     /// Where the launcher's update is (update.rs).
@@ -686,6 +685,8 @@ pub struct View {
 #[derive(Default)]
 struct Inner {
     view: View,
+    /// The launcher's look last put in the account's theme (`send_look`).
+    look_sent: Option<crate::colors::Look>,
     user_id: Option<String>,
     token: Option<String>,
     bridge: Option<Bridge>,
@@ -740,7 +741,6 @@ impl Lobby {
                         return me.change(|i| {
                             i.user_id = Some(who.id);
                             i.view.user = Some(who.name);
-                            i.view.site_theme = who.theme;
                         });
                     }
                     Ok(None) => {
@@ -904,15 +904,51 @@ impl Lobby {
                             let _ = tx.send(ChatAsk::Again);
                         }
                         i.token = Some(token);
+                        i.look_sent = None;
                         if let Some(who) = who {
                             i.user_id = Some(who.id);
                             i.view.user = Some(who.name);
-                            i.view.site_theme = who.theme;
                         }
                         i.view.said = t(Key::SignedIn).into();
                     });
                 }
                 Err(e) => me.say(format!("{} {e}", t(Key::SignInFailed))),
+            }
+        });
+    }
+
+    /// The launcher's look put in the signed-in account's theme on the
+    /// site (colors.rs), on a thread; again only when it changes (or the
+    /// user signs in again). Said when it's done or failed.
+    pub fn send_look(&self, look: crate::colors::Look) {
+        use crate::text::{Key, t};
+        let token = {
+            let mut i = self.0.lock().expect("the lobby");
+            let Some(token) = i.token.clone().filter(|_| i.user_id.is_some()) else { return };
+            if i.look_sent == Some(look) {
+                return;
+            }
+            i.look_sent = Some(look);
+            token
+        };
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let r = (|| -> Result<bool, String> {
+                let v = answer(agent().get(format!("{}/api/me", site())).header("Authorization", &format!("Bearer {token}")).call())?;
+                let theme = look.theme(&v["theme"]);
+                if theme == v["theme"] {
+                    return Ok(false);
+                }
+                answer(agent().put(format!("{}/api/me/theme", site())).header("Authorization", &format!("Bearer {token}")).header("Content-Type", "application/json").send(theme.to_string())).map(|_| true)
+            })();
+            match r {
+                Ok(true) => me.say(t(Key::ColorsSent)),
+                Ok(false) => {}
+                Err(e) => {
+                    // Tried again with the next change, or at the next start.
+                    me.0.lock().expect("the lobby").look_sent = None;
+                    me.say(t(Key::ColorsNotSent).replace("{why}", &e));
+                }
             }
         });
     }
@@ -927,7 +963,6 @@ impl Lobby {
             i.token = None;
             i.user_id = None;
             i.view.user = None;
-            i.view.site_theme = None;
             i.view.mine = None;
         });
     }

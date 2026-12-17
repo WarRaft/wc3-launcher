@@ -184,8 +184,6 @@ struct Ui {
     /// The game's place, while it runs.
     game_area: RefCell<Option<gtk::DrawingArea>>,
     settings: RefCell<Settings>,
-    /// The colours drawn (none yet: not drawn; `Some(None)`: the system's).
-    colors: Cell<Option<Option<crate::colors::Palette>>>,
     lobby: Lobby,
     /// Set while the window draws: its own changes aren't sent.
     drawing: Cell<bool>,
@@ -415,19 +413,6 @@ impl Ui {
     }
 
     /// The lobby as it is now, if it changed.
-    /// The window in the site's colours (the setting's, the account's
-    /// theme known), else the system's; drawn when they change.
-    fn draw_colors(&self) {
-        let want = match (self.settings.borrow().site_colors, self.lobby.view().site_theme) {
-            (true, Some(t)) => Some(t.palette(t.dark(super::gtk_theme::system_dark()))),
-            _ => None,
-        };
-        if self.colors.get() != Some(want) {
-            self.colors.set(Some(want));
-            super::gtk_theme::site(&self.window, want);
-        }
-    }
-
     fn draw(self: &Rc<Self>) {
         let v = self.lobby.view();
         if v.version == self.drawn.get() && v.version != 0 {
@@ -965,10 +950,10 @@ fn build(app: &gtk::Application) {
         }
     }
     settings_page.append(&graphics_grid);
-    // The site's colours (colors.rs).
-    let site_colors = gtk::CheckButton::builder().label(t(Key::SiteColors)).active(Settings::load().site_colors).margin_top(16).build();
-    settings_page.append(&site_colors);
-    let about = gtk::Label::builder().label(t(Key::SiteColorsAbout)).xalign(0.0).wrap(true).margin_start(28).build();
+    // The launcher's colours to the site (colors.rs).
+    let colors_to_site = gtk::CheckButton::builder().label(t(Key::ColorsToSite)).active(Settings::load().colors_to_site).margin_top(16).build();
+    settings_page.append(&colors_to_site);
+    let about = gtk::Label::builder().label(t(Key::ColorsToSiteAbout)).xalign(0.0).wrap(true).margin_start(28).build();
     about.add_css_class("dim-label");
     settings_page.append(&about);
     pages.add_named(&scrolling(&settings_page), Some(&format!("{:?}", Page::Settings)));
@@ -1047,7 +1032,6 @@ fn build(app: &gtk::Application) {
         chat_column: chat_column.clone(),
         game_area: RefCell::default(),
         settings: RefCell::new(settings),
-        colors: Cell::new(None),
         lobby,
         drawing: Cell::new(false),
         user,
@@ -1191,14 +1175,12 @@ fn build(app: &gtk::Application) {
         }
     });
     let u = ui.clone();
-    site_colors.connect_active_notify(move |s| {
+    colors_to_site.connect_active_notify(move |s| {
         let mut kept = u.settings.borrow_mut();
-        kept.site_colors = s.is_active();
+        kept.colors_to_site = s.is_active();
         if let Err(e) = kept.save() {
             u.said.set_text(&e.to_string());
         }
-        drop(kept);
-        u.draw_colors();
     });
     let u = ui.clone();
     chat_in_game.connect_active_notify(move |s| {
@@ -1346,7 +1328,9 @@ fn build(app: &gtk::Application) {
             start_game(&u, a);
         }
         u.draw();
-        u.draw_colors();
+        if u.settings.borrow().colors_to_site {
+            u.lobby.send_look(super::gtk_theme::look(&u.window));
+        }
         crate::drive::step(&*u);
         crate::update::step(&u.lobby);
         gtk::glib::ControlFlow::Continue
