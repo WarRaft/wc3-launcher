@@ -87,6 +87,7 @@ pub fn run(a: Asked) -> ! {
         crate::report::in_process_ended(code);
         restart()
     });
+    wc3_run::game::assets::fetch_by(crate::lobby::fetch_assets);
     match CPU.with_borrow_mut(|c| c.take()) {
         Some(mut cpu) => {
             if let Err(e) = wc3_run::play(&mut cpu, &a.folder, &[]) {

@@ -43,8 +43,14 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   (driven by commands: Testing).
 - **Related:** website-rs (site, `/api/ws`, `/api/play`, `/api/maps`),
   wc3-host (the bot in the site), wc3-run (the game).
-- **Planned:** a map's `assets.bni` as a layer of the game's files (the
-  asset store: website-rs README "Asset store").
+- **A map's assets** (`assets.bni`: the asset store's models and
+  textures, website-rs README "`assets.bni`"): what the map lacks in the
+  user's assets folder downloaded (`lobby.rs` `download_assets`: 4 at
+  once, each tried 3 times, checked against its key) after the map, in
+  the lobby, said in steps; the player is ready only then. A map played
+  otherwise (the menus, Test Map, `run`) gets them from the game
+  (wc3-run `game::assets::fetch_by`, given `lobby::fetch_assets`): begun
+  as the menus open the map, waited for as it loads.
 
 ## Rules
 

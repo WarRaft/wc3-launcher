@@ -151,6 +151,12 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).http_status_as_error(false).build().into()
 }
 
+/// For files: as long as they come (30 s with nothing: gone).
+fn downloads() -> ureq::Agent {
+    let s = |n| Some(Duration::from_secs(n));
+    ureq::Agent::config_builder().timeout_connect(s(15)).timeout_recv_response(s(30)).timeout_per_read(s(30)).http_status_as_error(false).build().into()
+}
+
 fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, String> {
     let mut r = r.map_err(|e| e.to_string())?;
     let status = r.status().as_u16();
@@ -362,19 +368,23 @@ fn room_of(v: &Value, map_ready: bool) -> Room {
     }
 }
 
+/// Where a lobby's map is downloaded.
+fn download_path(game_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    game_dir.join("Maps").join("Download").join(name.replace(['\\', '/'], "_"))
+}
+
 /// The site's file `file` (a map) put in the game's `Maps\Download` as
 /// `name` (what the bot says the game has it as), `size` bytes (0: not
 /// known): one there of that size already is taken as it (false: nothing
 /// fetched). `progress` is told the bytes got and all, as they come.
 fn download_map(game_dir: &std::path::Path, file: &str, name: &str, size: u64, mut progress: impl FnMut(u64, u64)) -> Result<bool, String> {
     use std::io::{Read, Write};
-    let dir = game_dir.join("Maps").join("Download");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let to = dir.join(name.replace(['\\', '/'], "_"));
+    let to = download_path(game_dir, name);
+    std::fs::create_dir_all(to.parent().unwrap_or(game_dir)).map_err(|e| e.to_string())?;
     if size > 0 && std::fs::metadata(&to).is_ok_and(|m| m.len() == size) {
         return Ok(false);
     }
-    let mut r = agent().get(format!("{}/files/{file}", site())).call().map_err(|e| e.to_string())?;
+    let mut r = downloads().get(format!("{}/files/{file}", site())).call().map_err(|e| e.to_string())?;
     if r.status().as_u16() != 200 {
         return Err(format!("HTTP {}", r.status().as_u16()));
     }
@@ -400,6 +410,54 @@ fn download_map(game_dir: &std::path::Path, file: &str, name: &str, size: u64, m
     progress(got, all);
     std::fs::rename(&tmp, &to).map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+/// The asset store's files of these keys (a map's models and textures)
+/// downloaded into the user's folder of them, a few at once, each tried
+/// again twice, checked as it's kept. `progress` is told how many are
+/// here, and the bytes got. An error: how many aren't, the first's why.
+fn download_assets(keys: &[String], progress: impl Fn(usize, u64) + Sync) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
+    let kept = wc3_run::game::assets::Kept::user();
+    let agent = downloads();
+    let (next, done, got) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicU64::new(0));
+    let failed: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let one = |key: &str| -> Result<(), String> {
+        let mut r = agent.get(format!("{}/api/assets/{key}", site())).call().map_err(|e| e.to_string())?;
+        if r.status().as_u16() != 200 {
+            return Err(format!("HTTP {}", r.status().as_u16()));
+        }
+        let bytes = r.body_mut().with_config().limit(256 << 20).read_to_vec().map_err(|e| e.to_string())?;
+        got.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        kept.put(key, &bytes)
+    };
+    progress(0, 0);
+    std::thread::scope(|s| {
+        for _ in 0..4.min(keys.len()) {
+            s.spawn(|| {
+                while let Some(key) = keys.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    match one(key).or_else(|_| one(key)).or_else(|_| one(key)) {
+                        Ok(()) => progress(done.fetch_add(1, Ordering::Relaxed) + 1, got.load(Ordering::Relaxed)),
+                        Err(e) => failed.lock().unwrap().push(e),
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().unwrap();
+    match failed.first() {
+        None => Ok(()),
+        Some(why) => Err(format!("{}/{}: {why}", failed.len(), keys.len())),
+    }
+}
+
+/// What a map played not from a lobby (the game's menus, a replay, Test
+/// Map) lacks, for the game to wait for (wc3-run `game::assets::fetch_by`).
+pub fn fetch_assets(keys: Vec<String>) {
+    match download_assets(&keys, |_, _| ()) {
+        Ok(()) => log::info!("the map's assets: {} downloaded", keys.len()),
+        Err(e) => log::error!("the map's assets not downloaded: {e}"),
+    }
 }
 
 /// A game's announcement as the site gives it (its port 0), or none: the
@@ -939,8 +997,14 @@ impl Lobby {
                         };
                         match download_map(dir, file, name, size, |got, all| self.say(said(got, all))) {
                             Ok(fetched) => {
-                                map_ready = true;
                                 self.say(t(if fetched { Key::MapReady } else { Key::MapThere }).replace("{name}", name));
+                                // Its models and textures of the store's.
+                                let lacks = wc3_run::game::assets::lacks(&download_path(dir, name));
+                                let said = |n: usize, got: u64| self.say(t(Key::AssetsDownloading).replace("{n}", &n.to_string()).replace("{all}", &lacks.len().to_string()).replace("{got}", &mb(got)));
+                                match if lacks.is_empty() { Ok(()) } else { download_assets(&lacks, said) } {
+                                    Ok(()) => map_ready = true,
+                                    Err(e) => self.say(t(Key::AssetsFailed).replace("{why}", &e)),
+                                }
                             }
                             Err(e) => self.say(t(Key::MapFailed).replace("{why}", &e)),
                         }

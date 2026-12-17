@@ -94,6 +94,7 @@ pub fn run(args: &[String]) -> i32 {
     // The guest's memory first: AppKit maps into the low 4 GB.
     let played = wc3_run::cpu::new().map_err(|e| e.to_string()).and_then(|mut cpu| {
         wc3_run::crash::install();
+        wc3_run::game::assets::fetch_by(crate::lobby::fetch_assets);
         wc3_run::play(&mut cpu, Path::new(folder), &args[1..])
     });
     if let Err(e) = played {
