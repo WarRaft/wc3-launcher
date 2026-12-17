@@ -149,6 +149,8 @@ pub enum Key {
     /// The window's top: what it is; the chat's switch (shown beside the game).
     Header,
     ChatInGame,
+    SiteColors,
+    SiteColorsAbout,
 }
 
 /// The system's language (its first preferred), lowercase: `ru`, `en-us` ...
@@ -333,6 +335,8 @@ pub fn t(k: Key) -> &'static str {
         Key::WaitingInGame => ("Waiting for the other players' games to connect…\nThe game starts when everyone is in (a minute at most).", "Ждём, пока игры остальных игроков подключатся…\nИгра начнётся, когда войдут все (не дольше минуты).", "正在等待其他玩家的游戏连接…\n所有人到齐后游戏开始（最多一分钟）。"),
         Key::Size => ("{n} MB", "{n} МБ", "{n} MB"),
         Key::Header => ("WarRaft — Warcraft III launcher", "WarRaft — лаунчер Warcraft III", "WarRaft — Warcraft III 启动器"),
+        Key::SiteColors => ("Colours as on the site", "Цвета как на сайте", "颜色与网站一致"),
+        Key::SiteColorsAbout => ("The theme chosen on warraft.org, kept with your account: signed in, the launcher takes it as it starts.", "Тема, выбранная на warraft.org, хранится в аккаунте: когда вы вошли, лаунчер берёт её при запуске.", "在 warraft.org 上选择的主题保存在你的账号中：登录后，启动器启动时会使用它。"),
         Key::ChatInGame => ("Show in the game", "Показывать во время игры", "游戏中显示"),
         Key::Language => ("Language", "Язык", "语言"),
         Key::UpdateGet => ("Download", "Скачать", "下载"),

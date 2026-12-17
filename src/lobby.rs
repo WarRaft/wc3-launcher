@@ -663,8 +663,9 @@ pub struct View {
     pub maps: Vec<SiteMap>,
     /// The maps' answers so far (none yet: not "no maps").
     pub maps_answered: u64,
-    /// The signed-in user's name.
+    /// The signed-in user's name, and the site's theme they keep.
     pub user: Option<String>,
+    pub site_theme: Option<crate::colors::SiteTheme>,
     /// What was done last (an error too).
     pub said: String,
     /// Where the launcher's update is (update.rs).
@@ -735,10 +736,11 @@ impl Lobby {
             for wait in [0, 5, 15, 30, 60].into_iter().chain(std::iter::repeat(120)) {
                 std::thread::sleep(std::time::Duration::from_secs(wait));
                 match crate::signin::me(&t) {
-                    Ok(Some((id, name))) => {
+                    Ok(Some(who)) => {
                         return me.change(|i| {
-                            i.user_id = Some(id);
-                            i.view.user = Some(name);
+                            i.user_id = Some(who.id);
+                            i.view.user = Some(who.name);
+                            i.view.site_theme = who.theme;
                         });
                     }
                     Ok(None) => {
@@ -902,9 +904,10 @@ impl Lobby {
                             let _ = tx.send(ChatAsk::Again);
                         }
                         i.token = Some(token);
-                        if let Some((id, name)) = who {
-                            i.user_id = Some(id);
-                            i.view.user = Some(name);
+                        if let Some(who) = who {
+                            i.user_id = Some(who.id);
+                            i.view.user = Some(who.name);
+                            i.view.site_theme = who.theme;
                         }
                         i.view.said = t(Key::SignedIn).into();
                     });
@@ -924,6 +927,7 @@ impl Lobby {
             i.token = None;
             i.user_id = None;
             i.view.user = None;
+            i.view.site_theme = None;
             i.view.mine = None;
         });
     }

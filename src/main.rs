@@ -5,6 +5,7 @@
 // Windows: a program with windows, no console.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod colors;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod drive;
@@ -40,11 +41,14 @@ pub struct Settings {
     /// The chat beside the game (`[launcher] chat_in_game`, 1 or 0); off:
     /// the game takes the whole window.
     pub chat_in_game: bool,
+    /// The site's colours (`[launcher] colors=site`, the signed-in
+    /// account's theme: colors.rs), else the system's.
+    pub site_colors: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { game: None, token: None, hide: Vec::new(), graphics: Vec::new(), language: None, chat_in_game: true }
+        Settings { game: None, token: None, hide: Vec::new(), graphics: Vec::new(), language: None, chat_in_game: true, site_colors: false }
     }
 }
 
@@ -78,7 +82,7 @@ impl Settings {
             .map(|s| s.get("hide").filter_map(|i| i.fields.first()).filter_map(|f| bni_rs::string::unquote(f).ok()).map(|v| v.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).collect())
             .unwrap_or_default();
         let graphics = graphics::SETTINGS.iter().filter_map(|g| value("graphics", g.key).map(|v| (g.key.to_string(), v))).collect();
-        Settings { game: value("game", "folder").map(PathBuf::from), token: value("site", "token"), hide, graphics, language: value("launcher", "language"), chat_in_game: doc.section("launcher").and_then(|s| s.get("chat_in_game").next()).map(|i| i.value_text()).as_deref().map(str::trim) != Some("0") }
+        Settings { game: value("game", "folder").map(PathBuf::from), token: value("site", "token"), hide, graphics, language: value("launcher", "language"), chat_in_game: doc.section("launcher").and_then(|s| s.get("chat_in_game").next()).map(|i| i.value_text()).as_deref().map(str::trim) != Some("0"), site_colors: value("launcher", "colors").as_deref() == Some("site") }
     }
 
     /// Writes the settings, the token the file's: a page's settings, loaded
@@ -100,7 +104,7 @@ impl Settings {
         if let Some(g) = &self.game {
             text += &format!("folder={}\n", bni_rs::string::quote(&g.to_string_lossy()));
         }
-        if self.language.is_some() || !self.chat_in_game {
+        if self.language.is_some() || !self.chat_in_game || self.site_colors {
             text += "\n[launcher]\n";
         }
         if let Some(l) = &self.language {
@@ -108,6 +112,9 @@ impl Settings {
         }
         if !self.chat_in_game {
             text += "chat_in_game=0\n";
+        }
+        if self.site_colors {
+            text += "colors=\"site\"\n";
         }
         if let Some(t) = token {
             text += &format!("\n[site]\ntoken={}\n", bni_rs::string::quote(t));
@@ -300,7 +307,7 @@ fn main() {
         match signin::sign_in(|page, opened| println!("{page}{}", opened.err().map(|e| format!("\n({e})")).unwrap_or_default())) {
             Ok(token) => {
                 match Settings::set_token(Some(&token)) {
-                    Ok(()) => println!("signed in{}", signin::me(&token).ok().flatten().map(|(_, n)| format!(" as {n}")).unwrap_or_default()),
+                    Ok(()) => println!("signed in{}", signin::me(&token).ok().flatten().map(|m| format!(" as {}", m.name)).unwrap_or_default()),
                     Err(e) => eprintln!("the settings: {e}"),
                 }
             }
@@ -380,8 +387,9 @@ mod tests {
         Settings::set_token(Some("t0k")).unwrap();
         page.save().unwrap();
         assert_eq!(Settings::load().token.as_deref(), Some("t0k"));
-        Settings { game: Some(path.clone()), token: None, hide: hide.clone(), graphics: graphics.clone(), language: Some("zh".into()), chat_in_game: false }.save().unwrap();
+        Settings { game: Some(path.clone()), token: None, hide: hide.clone(), graphics: graphics.clone(), language: Some("zh".into()), chat_in_game: false, site_colors: true }.save().unwrap();
         assert_eq!(Settings::load().language.as_deref(), Some("zh"));
+        assert!(Settings::load().site_colors);
         assert!(!Settings::load().chat_in_game);
         assert_eq!(Settings::load().graphics, graphics);
         assert_eq!(graphics::env(&Settings::load().graphics), vec![("WC3RUN_MSAA", "1".to_string()), ("WC3RUN_SHADOWS", "0".to_string())]);

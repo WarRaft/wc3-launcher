@@ -67,6 +67,7 @@ const SAY: usize = 118;
 const REPORTS: usize = 119;
 const UPDATE: usize = 122;
 const CHAT_IN_GAME: usize = 125;
+const SITE_COLORS: usize = 126;
 const SHOW_REPORT: usize = 120;
 const COPY_REPORT: usize = 121;
 const BACK: usize = 123;
@@ -172,6 +173,8 @@ struct Ui {
     path: HWND,
     status: HWND,
     play: HWND,
+    /// The site's colours' switch (colors.rs).
+    site_colors: HWND,
     // The chat: beside the game or not (the switch), its room, its lines.
     in_game: HWND,
     chat_rooms: HWND,
@@ -219,15 +222,37 @@ const DARK_BACK: COLORREF = COLORREF(0x20_20_20);
 const DARK_FIELD: COLORREF = COLORREF(0x2B_2B_2B);
 const DARK_TEXT: COLORREF = COLORREF(0xF0_F0_F0);
 
+/// The colours drawn: `custom` ours (dark, or the site's: `SITE`), else
+/// the system's light ones; the controls' dark look by `dark`.
 #[derive(Clone, Copy)]
 struct Theme {
     dark: bool,
+    custom: bool,
     back: HBRUSH,
     field: HBRUSH,
+    field_c: COLORREF,
+    text: COLORREF,
+    accent: COLORREF,
 }
 
 thread_local! {
-    static THEME: Cell<Theme> = Cell::new(Theme { dark: false, back: HBRUSH::default(), field: HBRUSH::default() });
+    static THEME: Cell<Theme> = Cell::new(Theme { dark: false, custom: false, back: HBRUSH::default(), field: HBRUSH::default(), field_c: COLORREF(0), text: COLORREF(0), accent: COLORREF(0) });
+    /// The site's colours chosen (colors.rs), instead of the system's.
+    static SITE: Cell<Option<crate::colors::Palette>> = const { Cell::new(None) };
+}
+
+fn colorref(c: [u8; 3]) -> COLORREF {
+    COLORREF(c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16)
+}
+
+/// The site's colours (none: the system's) from now on; whether that's
+/// a change (the window then `apply_theme`d).
+fn set_site(p: Option<crate::colors::Palette>) -> bool {
+    if SITE.get() == p {
+        return false;
+    }
+    SITE.set(p);
+    read_theme()
 }
 
 /// Apps in dark mode (Settings > Personalization > Colors: "app mode").
@@ -246,9 +271,16 @@ fn system_dark() -> bool {
 
 /// The theme read again; whether it changed.
 fn read_theme() -> bool {
-    let dark = system_dark();
+    let site = SITE.get();
+    let dark = site.map_or_else(system_dark, |p| p.dark);
+    let (custom, back_c, field_c, text, accent) = match site {
+        Some(p) => (true, colorref(p.back), colorref(p.block), colorref(p.text), colorref(p.link)),
+        // The system's blue (Windows 11's accent, lighter on dark).
+        None if dark => (true, DARK_BACK, DARK_FIELD, DARK_TEXT, COLORREF(0xFF_CD_60)),
+        None => unsafe { (false, COLORREF(GetSysColor(COLOR_WINDOW)), COLORREF(GetSysColor(COLOR_WINDOW)), COLORREF(GetSysColor(COLOR_WINDOWTEXT)), COLORREF(0xB8_67_00)) },
+    };
     let was = THEME.get();
-    if was.dark == dark && !was.back.is_invalid() {
+    if was.dark == dark && was.custom == custom && was.field_c == field_c && was.text == text && was.accent == accent && !was.back.is_invalid() {
         return false;
     }
     unsafe {
@@ -263,8 +295,8 @@ fn read_theme() -> bool {
             let _ = DeleteObject(was.back.into());
             let _ = DeleteObject(was.field.into());
         }
-        let (back, field) = if dark { (CreateSolidBrush(DARK_BACK), CreateSolidBrush(DARK_FIELD)) } else { (GetSysColorBrush(COLOR_WINDOW), GetSysColorBrush(COLOR_WINDOW)) };
-        THEME.set(Theme { dark, back, field });
+        let (back, field) = if custom { (CreateSolidBrush(back_c), CreateSolidBrush(field_c)) } else { (GetSysColorBrush(COLOR_WINDOW), GetSysColorBrush(COLOR_WINDOW)) };
+        THEME.set(Theme { dark, custom, back, field, field_c, text, accent });
     }
     true
 }
@@ -293,7 +325,8 @@ fn apply_theme(root: HWND) {
 }
 
 extern "system" fn theme_control(h: HWND, _: LPARAM) -> BOOL {
-    let dark = THEME.get().dark;
+    let th = THEME.get();
+    let dark = th.dark;
     let mut name = [0u16; 64];
     let n = unsafe { GetClassNameW(h, &mut name) } as usize;
     let class = String::from_utf16_lossy(&name[..n]);
@@ -308,7 +341,7 @@ extern "system" fn theme_control(h: HWND, _: LPARAM) -> BOOL {
         // A check box's text takes the window's colour only unthemed ("",
         // "": no theme at all).
         "Button" if style & 0xF == BS_AUTOCHECKBOX as u32 => unsafe {
-            let _ = if dark { SetWindowTheme(h, w!(""), w!("")) } else { SetWindowTheme(h, PCWSTR::null(), PCWSTR::null()) };
+            let _ = if th.custom { SetWindowTheme(h, w!(""), w!("")) } else { SetWindowTheme(h, PCWSTR::null(), PCWSTR::null()) };
         },
         "Button" | "ListBox" => set(dark.then_some(w!("DarkMode_Explorer"))),
         // A multi-line edit's scroll bar is Explorer's.
@@ -316,7 +349,7 @@ extern "system" fn theme_control(h: HWND, _: LPARAM) -> BOOL {
         "Edit" | "ComboBox" => set(dark.then_some(w!("DarkMode_CFD"))),
         "SysListView32" => {
             set(dark.then_some(w!("DarkMode_Explorer")));
-            let (back, text) = if dark { (DARK_FIELD.0, DARK_TEXT.0) } else { unsafe { (GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)) } };
+            let (back, text) = (th.field_c.0, th.text.0);
             unsafe {
                 SendMessageW(h, LVM_SETBKCOLOR, None, Some(LPARAM(back as isize)));
                 SendMessageW(h, LVM_SETTEXTBKCOLOR, None, Some(LPARAM(back as isize)));
@@ -345,7 +378,7 @@ extern "system" fn header_text(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 return LRESULT(CDRF_NOTIFYITEMDRAW as isize);
             }
             if cd.dwDrawStage == CDDS_ITEMPREPAINT {
-                unsafe { SetTextColor(cd.hdc, DARK_TEXT) };
+                unsafe { SetTextColor(cd.hdc, THEME.get().text) };
                 return LRESULT(CDRF_DODEFAULT as isize);
             }
         }
@@ -367,13 +400,13 @@ fn erase(hwnd: HWND, wparam: WPARAM) -> LRESULT {
 /// the theme's when dark, else the system's.
 fn field_color(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let th = THEME.get();
-    if !th.dark {
+    if !th.custom {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     unsafe {
         let dc = HDC(wparam.0 as *mut _);
-        SetTextColor(dc, DARK_TEXT);
-        SetBkColor(dc, DARK_FIELD);
+        SetTextColor(dc, th.text);
+        SetBkColor(dc, th.field_c);
     }
     LRESULT(th.field.0 as isize)
 }
@@ -493,7 +526,14 @@ fn list_chosen(h: HWND) -> Option<usize> {
 
 /// Where a picture's still to come: a square a little off the field's.
 fn placeholder() -> COLORREF {
-    if THEME.get().dark { COLORREF(0x3A_3A_3A) } else { COLORREF(0xE4_E4_E4) }
+    let th = THEME.get();
+    if !th.custom {
+        return COLORREF(0xE4_E4_E4);
+    }
+    // The field a tenth of the way to the text.
+    let (f, t) = (th.field_c.0, th.text.0);
+    let ch = |s: u32| ((f >> s & 0xFF) * 9 + (t >> s & 0xFF)) / 10;
+    COLORREF(ch(0) | ch(8) << 8 | ch(16) << 16)
 }
 
 /// A picture as a bitmap `side` pixels square (cut to a square from its
@@ -673,6 +713,13 @@ impl Ui {
     }
 
     /// The lobby as it is now, if it changed.
+    /// The site's colours to draw in (the setting's, the account's theme
+    /// known), none: the system's.
+    fn site_colors(&self) -> Option<crate::colors::Palette> {
+        let t = self.lobby.view().site_theme.filter(|_| self.settings.site_colors)?;
+        Some(t.palette(t.dark(system_dark())))
+    }
+
     fn draw(&mut self) {
         let v = self.lobby.view();
         if v.version == self.drawn && v.version != 0 {
@@ -701,6 +748,12 @@ impl Ui {
         let (title, can) = v.update.button();
         set_text(self.update, title);
         enabled(self.update, can);
+    }
+
+    /// The colours changed: the cards made again on them.
+    fn colors_changed(&mut self) {
+        self.cards_drawn.clear();
+        self.draw_cards();
     }
 
     /// The maps' cards made again (the list or its games changed); with
@@ -927,6 +980,12 @@ impl Ui {
                 }
             }
             (UPDATE, BN_CLICKED) => crate::update::pressed(&self.lobby),
+            (SITE_COLORS, BN_CLICKED) => {
+                self.settings.site_colors = unsafe { SendMessageW(self.site_colors, BM_GETCHECK, None, None) }.0 == 1;
+                if let Err(e) = self.settings.save() {
+                    set_text(self.said, &e.to_string());
+                }
+            }
             (CHAT_IN_GAME, BN_CLICKED) => {
                 self.settings.chat_in_game = unsafe { SendMessageW(self.in_game, BM_GETCHECK, None, None) }.0 == 1;
                 if let Err(e) = self.settings.save() {
@@ -1056,10 +1115,9 @@ fn label_color(wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let swatch = SWATCHES.with_borrow(|sw| sw.iter().find(|(s, _)| *s == h).map(|(_, b)| *b));
         let th = THEME.get();
         if ACCENTS.with_borrow(|a| a.contains(&h)) {
-            // The system's blue (Windows 11's accent, lighter on dark).
-            SetTextColor(dc, if th.dark { COLORREF(0xFF_CD_60) } else { COLORREF(0xB8_67_00) });
-        } else if th.dark {
-            SetTextColor(dc, DARK_TEXT);
+            SetTextColor(dc, th.accent);
+        } else if th.custom {
+            SetTextColor(dc, th.text);
         }
         LRESULT(swatch.unwrap_or(th.back).0 as isize)
     }
@@ -1129,7 +1187,15 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 }
                 ui.draw();
                 crate::update::step(&ui.lobby);
-                crate::game::asked().filter(|_| !crate::game::running())
+                (crate::game::asked().filter(|_| !crate::game::running()), ui.site_colors())
+            })
+            .map(|(asked, site)| {
+                if set_site(site) {
+                    apply_theme(hwnd);
+                    // The cards drawn again on the new colours.
+                    with_ui(|ui| ui.colors_changed());
+                }
+                asked
             })
             .flatten();
             // Outside the state's borrow: the game's pumps send the window
@@ -1161,13 +1227,14 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         }
         WM_CTLCOLORSTATIC => label_color(wparam, lparam),
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => field_color(hwnd, msg, wparam, lparam),
-        WM_CTLCOLORBTN if THEME.get().dark => LRESULT(THEME.get().back.0 as isize),
+        WM_CTLCOLORBTN if THEME.get().custom => LRESULT(THEME.get().back.0 as isize),
         WM_ERASEBKGND => erase(hwnd, wparam),
         // Settings > Colors changed: the theme read again.
         WM_SETTINGCHANGE => {
             let what = if lparam.0 == 0 { String::new() } else { unsafe { PCWSTR(lparam.0 as *const u16).to_string() }.unwrap_or_default() };
             if what == "ImmersiveColorSet" && read_theme() {
                 apply_theme(hwnd);
+                with_ui(|ui| ui.colors_changed());
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -1295,7 +1362,7 @@ extern "system" fn set_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         }
         WM_CTLCOLORSTATIC => label_color(wparam, lparam),
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => field_color(hwnd, msg, wparam, lparam),
-        WM_CTLCOLORBTN if THEME.get().dark => LRESULT(THEME.get().back.0 as isize),
+        WM_CTLCOLORBTN if THEME.get().custom => LRESULT(THEME.get().back.0 as isize),
         WM_ERASEBKGND => erase(hwnd, wparam),
         WM_CLOSE => {
             ASKING.with_borrow_mut(|a| {
@@ -1587,6 +1654,11 @@ pub fn run() {
             };
             graphics.push(h);
         }
+        // The site's colours (colors.rs): the account's theme, or the system's.
+        let colors_y = 100 + crate::graphics::SETTINGS.len() as i32 * 34 + 16;
+        let site_colors = child(settings_page, bt, t(Key::SiteColors), BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, SITE_COLORS, (PAD, colors_y, wide, 26), scale, font);
+        SendMessageW(site_colors, BM_SETCHECK, Some(WPARAM(usize::from(Settings::load().site_colors))), None);
+        child(settings_page, st, t(Key::SiteColorsAbout), 0, 0, (PAD + 20, colors_y + 30, wide - 20, 40), scale, font);
 
         // Reports: each run of the game's (report.rs), its text, the file.
         let reports_page = page();
@@ -1672,6 +1744,7 @@ pub fn run() {
             status: status_label,
             play: play_button,
             in_game,
+            site_colors,
             chat_rooms,
             room_ids: Vec::new(),
             chat_log,

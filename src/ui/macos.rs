@@ -149,6 +149,12 @@ struct Ivars {
     report_table: OnceCell<Retained<NSTableView>>,
     report_text: OnceCell<Retained<NSTextView>>,
     reports: RefCell<Vec<crate::report::Report>>,
+    /// The site's colours (colors.rs): the lists coloured, the side's
+    /// fill (over its system's look), the colours drawn (none yet: not
+    /// drawn; `Some(None)`: the system's).
+    tables: RefCell<Vec<Retained<NSTableView>>>,
+    side_fill: OnceCell<Retained<NSBox>>,
+    colors: Cell<Option<Option<crate::colors::Palette>>>,
 }
 
 /// A map's card: a button of its picture and name (pressed: its page),
@@ -175,6 +181,13 @@ struct Row {
     handicap: Retained<NSPopUpButton>,
     /// What the `who` pop-up's items do.
     whos: Vec<Who>,
+}
+
+/// The system's dark mode (System Settings > Appearance), whatever the
+/// launcher's own appearance is.
+fn system_dark() -> bool {
+    let d = objc2_foundation::NSUserDefaults::standardUserDefaults();
+    d.stringForKey(&NSString::from_str("AppleInterfaceStyle")).is_some_and(|s| s.to_string() == "Dark")
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
@@ -325,6 +338,7 @@ define_class!(
             }
             // The chat beside the game drawn while it runs too.
             self.draw_lobby();
+            self.draw_colors();
             crate::drive::step(self);
             crate::update::step(self.ivars().lobby.get().unwrap());
         }
@@ -376,6 +390,19 @@ define_class!(
             if let Err(e) = s.save() {
                 eprintln!("wc3-launcher: settings not saved: {e}");
             }
+        }
+
+        /// The site's colours' switch.
+        #[unsafe(method(siteColors:))]
+        fn site_colors(&self, sender: Option<&NSButton>) {
+            let Some(b) = sender else { return };
+            let mut s = self.ivars().settings.borrow_mut();
+            s.site_colors = b.state() != 0;
+            if let Err(e) = s.save() {
+                eprintln!("wc3-launcher: settings not saved: {e}");
+            }
+            drop(s);
+            self.draw_colors();
         }
 
         /// The strip's button.
@@ -695,6 +722,7 @@ impl Launcher {
                 tv.addTableColumn(&c);
             }
             tv.setUsesAlternatingRowBackgroundColors(true);
+            self.ivars().tables.borrow_mut().push(tv.clone());
             // The last column takes what's left of the table's width.
             tv.sizeLastColumnToFit();
             // SAFETY: the data source and target outlive the table (the application's delegate).
@@ -720,6 +748,14 @@ impl Launcher {
         side.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         side.setState(NSVisualEffectState::FollowsWindowActiveState);
         view.addSubview(&side);
+        // The site's colours: a fill over the side's own look, under what's on it.
+        let side_fill = NSBox::new(mtm);
+        side_fill.setBoxType(NSBoxType::Custom);
+        side_fill.setBorderWidth(0.0);
+        side_fill.setFrame(side.bounds());
+        side_fill.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        side_fill.setHidden(true);
+        side.addSubview(&side_fill);
         let user = label(&side, "", rect(20.0, H - 84.0, SIDE - 40.0, 22.0));
         user.setFont(Some(&NSFont::boldSystemFontOfSize(15.0)));
         user.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -965,6 +1001,19 @@ impl Launcher {
             }
         }
 
+        // The site's colours (colors.rs): the account's theme, or the system's.
+        {
+            let y = H - 146.0 - crate::graphics::SETTINGS.len() as f64 * 34.0 - 16.0;
+            // SAFETY: the target outlives the box.
+            let b = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(t(Key::SiteColors)), Some(self), Some(sel!(siteColors:)), mtm) };
+            b.setFrame(rect(24.0, y, MID - 48.0, 24.0));
+            b.setState(self.ivars().settings.borrow().site_colors as NSInteger);
+            settings_page.addSubview(&b);
+            let about = wrapping(&settings_page, rect(44.0, y - 40.0, MID - 68.0, 36.0));
+            about.setStringValue(&NSString::from_str(t(Key::SiteColorsAbout)));
+            about.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        }
+
         // Reports: each run of the game's (report.rs), its text, the folder.
         let reports_page = page();
         title(&reports_page, t(Key::MenuReports));
@@ -1023,6 +1072,7 @@ impl Launcher {
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         window.makeKeyAndOrderFront(None);
         let iv = self.ivars();
+        let _ = iv.side_fill.set(side_fill);
         let _ = (iv.window.set(window), iv.user.set(user), iv.sign_in.set(sign_in), iv.menu.set(menu), iv.said.set(said), iv.update.set((version, update)));
         *iv.pages.borrow_mut() = vec![games_page, lobby_page, game_page, settings_page, reports_page];
         let _ = (iv.report_table.set(report_table), iv.report_text.set(report_text));
@@ -1059,6 +1109,72 @@ impl Launcher {
         if !crate::drive::driven() {
             #[allow(deprecated)]
             app.activateIgnoringOtherApps(true);
+        }
+    }
+
+    /// The window in the site's colours (the setting's, the account's
+    /// theme known), else the system's; drawn when they change (`auto`
+    /// follows the system's dark or light).
+    fn draw_colors(&self) {
+        let iv = self.ivars();
+        let Some(lobby) = iv.lobby.get() else { return };
+        let want = match (iv.settings.borrow().site_colors, lobby.view().site_theme) {
+            (true, Some(t)) => Some(t.palette(t.dark(system_dark()))),
+            _ => None,
+        };
+        if iv.colors.get() == Some(want) {
+            return;
+        }
+        iv.colors.set(Some(want));
+        let mtm = self.mtm();
+        let ns = |c: [u8; 3]| NSColor::colorWithSRGBRed_green_blue_alpha(c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0, 1.0);
+        let app = NSApplication::sharedApplication(mtm);
+        let window = iv.window.get().unwrap();
+        let fill = iv.side_fill.get().unwrap();
+        let texts = [iv.report_text.get().unwrap(), iv.chat_log.get().unwrap()];
+        let accents = [iv.map_said.get().unwrap(), iv.room_said.get().unwrap()];
+        match want {
+            Some(p) => {
+                // SAFETY: AppKit's constants.
+                let name = unsafe { if p.dark { objc2_app_kit::NSAppearanceNameDarkAqua } else { objc2_app_kit::NSAppearanceNameAqua } };
+                app.setAppearance(objc2_app_kit::NSAppearance::appearanceNamed(name).as_deref());
+                window.setBackgroundColor(Some(&ns(p.back)));
+                fill.setFillColor(&ns(p.block));
+                fill.setHidden(false);
+                for t in iv.tables.borrow().iter() {
+                    t.setUsesAlternatingRowBackgroundColors(false);
+                    t.setBackgroundColor(&ns(p.block));
+                }
+                for v in texts {
+                    v.setBackgroundColor(&ns(p.block));
+                    v.setTextColor(Some(&ns(p.text)));
+                }
+                for l in accents {
+                    l.setTextColor(Some(&ns(p.link)));
+                }
+                let chat = iv.chat.get().unwrap();
+                chat.setBackgroundColor(Some(&ns(p.block)));
+                chat.setTextColor(Some(&ns(p.text)));
+            }
+            None => {
+                app.setAppearance(None);
+                window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
+                fill.setHidden(true);
+                for t in iv.tables.borrow().iter() {
+                    t.setUsesAlternatingRowBackgroundColors(true);
+                    t.setBackgroundColor(&NSColor::controlBackgroundColor());
+                }
+                for v in texts {
+                    v.setBackgroundColor(&NSColor::textBackgroundColor());
+                    v.setTextColor(Some(&NSColor::textColor()));
+                }
+                for l in accents {
+                    l.setTextColor(Some(&NSColor::systemBlueColor()));
+                }
+                let chat = iv.chat.get().unwrap();
+                chat.setBackgroundColor(Some(&NSColor::textBackgroundColor()));
+                chat.setTextColor(Some(&NSColor::textColor()));
+            }
         }
     }
 

@@ -32,6 +32,7 @@ button, entry, textview, switch, popover > contents { border-color: @borders; }"
     (&["accent_bg_color", "accent_fg_color"], "button.suggested-action { background-image: none; background-color: @accent_bg_color; color: @accent_fg_color; }
 button.suggested-action:hover { background-color: mix(@accent_bg_color, @accent_fg_color, 0.1); }
 switch:checked { background-image: none; background-color: @accent_bg_color; }
+checkbutton check:checked, checkbutton radio:checked { background-image: none; background-color: @accent_bg_color; border-color: @accent_bg_color; color: @accent_fg_color; }
 row:selected, .navigation-sidebar > row:selected { background-color: alpha(@accent_bg_color, 0.5); color: inherit; }
 selection, text > selection { background-color: @accent_bg_color; color: @accent_fg_color; }
 .going-on { color: @accent_bg_color; }"),
@@ -52,11 +53,73 @@ fn scheme(v: gtk::glib::Variant) -> Option<u32> {
     v.get::<u32>()
 }
 
-/// GTK told; no preference leaves `settings.ini`'s.
+thread_local! {
+    /// The desktop's dark or light (the portal's last word), and the
+    /// site's colours laid over everything when they're chosen.
+    static SCHEME: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static SITE: std::cell::RefCell<Option<gtk::CssProvider>> = const { std::cell::RefCell::new(None) };
+    static SITE_DARK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// GTK told; no preference leaves `settings.ini`'s. The site's colours,
+/// when chosen, say it themselves.
 fn prefer(scheme: Option<u32>) {
+    SCHEME.set(scheme.or(SCHEME.get()));
+    if SITE_DARK.get().is_some() {
+        return;
+    }
     if let (Some(s), Some(n @ (1 | 2))) = (gtk::Settings::default(), scheme) {
         s.set_gtk_application_prefer_dark_theme(n == 1);
     }
+}
+
+/// The desktop is dark (its portal's word, else GTK's setting).
+pub fn system_dark() -> bool {
+    match SCHEME.get() {
+        Some(1) => true,
+        Some(2) => false,
+        _ => SITE_DARK.get().is_none() && gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme()),
+    }
+}
+
+/// The site's colours (colors.rs) as libadwaita's names, `RULES` laid
+/// with them over the desktop's and the user's own; none: those again.
+pub fn site(window: &gtk::ApplicationWindow, palette: Option<crate::colors::Palette>) {
+    use crate::colors::Palette;
+    let display = WidgetExt::display(window);
+    if let Some(old) = SITE.take() {
+        gtk::style_context_remove_provider_for_display(&display, &old);
+    }
+    let Some(p) = palette else {
+        SITE_DARK.set(None);
+        prefer(SCHEME.get());
+        return;
+    };
+    SITE_DARK.set(Some(p.dark));
+    if let Some(s) = gtk::Settings::default() {
+        s.set_gtk_application_prefer_dark_theme(p.dark);
+    }
+    let c = Palette::css;
+    let mut text = String::new();
+    for (names, color) in [
+        (&["window_bg_color"][..], c(p.back)),
+        (&["view_bg_color", "sidebar_bg_color", "headerbar_bg_color", "popover_bg_color", "card_bg_color"], c(p.block)),
+        (&["window_fg_color", "view_fg_color", "sidebar_fg_color", "headerbar_fg_color", "popover_fg_color", "card_fg_color"], c(p.text)),
+        (&["borders"], format!("alpha({}, 0.25)", c(p.muted))),
+        (&["accent_bg_color"], c(p.link)),
+        (&["accent_fg_color"], c(p.back)),
+    ] {
+        for n in names {
+            text += &format!("@define-color {n} {color};\n");
+        }
+    }
+    text += &css(|_| true);
+    text += &format!(".dim-label {{ color: {}; opacity: 1; }}\n", c(p.muted));
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(&text);
+    // Over the user's gtk.css too: chosen here.
+    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
+    SITE.set(Some(provider));
 }
 
 /// The desktop's look taken by `window`'s display, after the launcher's

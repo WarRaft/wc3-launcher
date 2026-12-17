@@ -184,6 +184,8 @@ struct Ui {
     /// The game's place, while it runs.
     game_area: RefCell<Option<gtk::DrawingArea>>,
     settings: RefCell<Settings>,
+    /// The colours drawn (none yet: not drawn; `Some(None)`: the system's).
+    colors: Cell<Option<Option<crate::colors::Palette>>>,
     lobby: Lobby,
     /// Set while the window draws: its own changes aren't sent.
     drawing: Cell<bool>,
@@ -413,6 +415,19 @@ impl Ui {
     }
 
     /// The lobby as it is now, if it changed.
+    /// The window in the site's colours (the setting's, the account's
+    /// theme known), else the system's; drawn when they change.
+    fn draw_colors(&self) {
+        let want = match (self.settings.borrow().site_colors, self.lobby.view().site_theme) {
+            (true, Some(t)) => Some(t.palette(t.dark(super::gtk_theme::system_dark()))),
+            _ => None,
+        };
+        if self.colors.get() != Some(want) {
+            self.colors.set(Some(want));
+            super::gtk_theme::site(&self.window, want);
+        }
+    }
+
     fn draw(self: &Rc<Self>) {
         let v = self.lobby.view();
         if v.version == self.drawn.get() && v.version != 0 {
@@ -950,6 +965,12 @@ fn build(app: &gtk::Application) {
         }
     }
     settings_page.append(&graphics_grid);
+    // The site's colours (colors.rs).
+    let site_colors = gtk::CheckButton::builder().label(t(Key::SiteColors)).active(Settings::load().site_colors).margin_top(16).build();
+    settings_page.append(&site_colors);
+    let about = gtk::Label::builder().label(t(Key::SiteColorsAbout)).xalign(0.0).wrap(true).margin_start(28).build();
+    about.add_css_class("dim-label");
+    settings_page.append(&about);
     pages.add_named(&scrolling(&settings_page), Some(&format!("{:?}", Page::Settings)));
 
     // Reports: each run of the game's (report.rs), its text, the folder.
@@ -1026,6 +1047,7 @@ fn build(app: &gtk::Application) {
         chat_column: chat_column.clone(),
         game_area: RefCell::default(),
         settings: RefCell::new(settings),
+        colors: Cell::new(None),
         lobby,
         drawing: Cell::new(false),
         user,
@@ -1167,6 +1189,16 @@ fn build(app: &gtk::Application) {
             }
             _ => {}
         }
+    });
+    let u = ui.clone();
+    site_colors.connect_active_notify(move |s| {
+        let mut kept = u.settings.borrow_mut();
+        kept.site_colors = s.is_active();
+        if let Err(e) = kept.save() {
+            u.said.set_text(&e.to_string());
+        }
+        drop(kept);
+        u.draw_colors();
     });
     let u = ui.clone();
     chat_in_game.connect_active_notify(move |s| {
@@ -1314,6 +1346,7 @@ fn build(app: &gtk::Application) {
             start_game(&u, a);
         }
         u.draw();
+        u.draw_colors();
         crate::drive::step(&*u);
         crate::update::step(&u.lobby);
         gtk::glib::ControlFlow::Continue
@@ -1584,7 +1617,7 @@ impl Ui {
             let mut child = w.first_child();
             while let Some(c) = child {
                 if c.is_mapped() {
-                    let one = c.is::<gtk::Button>() || c.is::<gtk::Switch>() || c.is::<gtk::Entry>() || c.is::<gtk::SearchEntry>() || c.is::<gtk::DropDown>() || c.is::<gtk::ListBox>() || c.is::<gtk::ColumnView>() || c.is::<gtk::Label>() || c.is::<gtk::TextView>();
+                    let one = c.is::<gtk::Button>() || c.is::<gtk::Switch>() || c.is::<gtk::CheckButton>() || c.is::<gtk::Entry>() || c.is::<gtk::SearchEntry>() || c.is::<gtk::DropDown>() || c.is::<gtk::ListBox>() || c.is::<gtk::ColumnView>() || c.is::<gtk::Label>() || c.is::<gtk::TextView>();
                     if one { out.push(c.clone()) } else { into(&c, out) }
                 }
                 child = c.next_sibling();
@@ -1625,6 +1658,10 @@ impl crate::drive::Window for Ui {
                 if let Some(s) = v.downcast_ref::<gtk::Switch>() {
                     c.kind = Kind::Switch;
                     c.value = if s.is_active() { "on" } else { "off" }.into();
+                } else if let Some(b) = v.downcast_ref::<gtk::CheckButton>() {
+                    c.kind = Kind::Switch;
+                    c.name = b.label().map(|s| s.to_string()).unwrap_or_default();
+                    c.value = if b.is_active() { "on" } else { "off" }.into();
                 } else if let Some(b) = v.downcast_ref::<gtk::Button>() {
                     c.kind = Kind::Button;
                     // A map's card: by its tooltip (its title).
@@ -1666,6 +1703,8 @@ impl crate::drive::Window for Ui {
         let Some(v) = all.get(i) else { return };
         if let Some(s) = v.downcast_ref::<gtk::Switch>() {
             s.set_active(!s.is_active());
+        } else if let Some(b) = v.downcast_ref::<gtk::CheckButton>() {
+            b.set_active(!b.is_active());
         } else if let Some(b) = v.downcast_ref::<gtk::Button>() {
             b.emit_clicked();
         }

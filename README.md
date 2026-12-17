@@ -147,7 +147,17 @@ at the side's bottom: Rules):
     switch or a pop-up each, kept at once in `[graphics]` (a key only
     where it isn't wc3-run's default), given to the game as its
     environment when it starts (`game_env`; in-window: set before the
-    game, taken out again when the launcher starts again).
+    game, taken out again when the launcher starts again). **Colours as
+    on the site** (`[launcher] colors="site"`, off by default): the
+    theme the signed-in user keeps with their warraft.org account
+    (`/api/me`'s `theme`, taken at start and sign-in), made into the
+    site's colours by main.css's formulas (`colors.rs`, OKLCH; `auto`
+    the system's dark or light) and drawn over the system's: macOS the
+    appearance, the window's, lists' and fields' colours, the side's
+    fill over its material; GTK libadwaita's colour names (the
+    `gtk_theme.rs` rules) above the user's gtk.css; Windows the
+    theme's brushes and text colours (`WM_CTLCOLOR*`), the cards drawn
+    again. Off: the system's again at once.
   - **Reports** — a report of each run of the game (`report.rs`), to
     send when it stops: `<settings folder>/logs/game-<UTC time>.txt`, the
     newest 20. At its top the launcher, the system (Linux: os-release,
