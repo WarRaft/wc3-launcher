@@ -47,6 +47,7 @@ pub fn mix(a: [u8; 3], b: [u8; 3], t: f64) -> [u8; 3] {
     [0, 1, 2].map(|i| (a[i] as f64 + (b[i] as f64 - a[i] as f64) * t).round() as u8)
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn luma(c: [u8; 3]) -> f64 {
     0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64
 }
@@ -75,6 +76,7 @@ impl Look {
     /// says neither); what's not said made of the rest: the panels a
     /// little off the background, the text near black or white, the
     /// borders between.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn of_colors(back: [u8; 3], accent: [u8; 3], block: Option<[u8; 3]>, text: Option<[u8; 3]>, border: Option<[u8; 3]>) -> Look {
         let dark = luma(back) < 128.0;
         let text = text.unwrap_or(if dark { [0xf0; 3] } else { [0x1e; 3] });
