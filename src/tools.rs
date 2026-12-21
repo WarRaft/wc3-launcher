@@ -21,18 +21,23 @@ pub fn is_ours(file: &Path) -> bool {
     head[..n].windows(MARK.len()).any(|w| w == MARK.as_bytes())
 }
 
-/// The script's text for the launcher at `launcher`.
+/// The script's text for the launcher at `launcher`. An AppImage mounts
+/// itself with FUSE, by `fusermount` (or `fusermount3`) on the PATH; where
+/// there's none (VS Code's Flatpak: not in its sandbox) it can't, and its
+/// runtime extracts it and runs that instead when told
+/// (`APPIMAGE_EXTRACT_AND_RUN=1`; the caller's own value kept).
 #[cfg(unix)]
-fn script(launcher: &Path) -> String {
+fn script(launcher: &Path, appimage: bool) -> String {
     let path = launcher.to_string_lossy().replace('\'', r"'\''");
-    format!("#!/bin/sh\n{MARK}\nlauncher='{path}'\n[ -x \"$launcher\" ] || {{ echo \"wc3-run: the launcher isn't at $launcher any more: start it once where it is now\" >&2; exit 127; }}\nexec \"$launcher\" run \"$@\"\n")
+    let extract = if appimage { "command -v fusermount >/dev/null 2>&1 || command -v fusermount3 >/dev/null 2>&1 || export APPIMAGE_EXTRACT_AND_RUN=\"${APPIMAGE_EXTRACT_AND_RUN:-1}\"\n" } else { "" };
+    format!("#!/bin/sh\n{MARK}\nlauncher='{path}'\n[ -x \"$launcher\" ] || {{ echo \"wc3-run: the launcher isn't at $launcher any more: start it once where it is now\" >&2; exit 127; }}\n{extract}exec \"$launcher\" run \"$@\"\n")
 }
 
 /// Puts the script at `file`, unless something not ours is there.
 #[cfg(unix)]
-fn put(file: &Path, launcher: &Path) -> std::io::Result<()> {
+fn put(file: &Path, launcher: &Path, appimage: bool) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let text = script(launcher);
+    let text = script(launcher, appimage);
     let there = std::fs::symlink_metadata(file);
     if there.as_ref().is_ok_and(|m| !m.is_file() || !is_ours(file)) || std::fs::read(file).is_ok_and(|t| t == text.as_bytes()) {
         return Ok(());
@@ -56,9 +61,11 @@ pub fn install() {
         return;
     }
     // An AppImage by its own file: its mount is made anew each run.
-    let launcher = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).filter(|p| p.is_file()).unwrap_or(exe);
+    let image = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).filter(|p| p.is_file());
+    let appimage = image.is_some();
+    let launcher = image.unwrap_or(exe);
     let file = home.join(if cfg!(target_os = "macos") { "Library/Application Support/wc3" } else { ".local/share/wc3" }).join("wc3-run");
-    if let Err(e) = put(&file, &launcher) {
+    if let Err(e) = put(&file, &launcher, appimage) {
         eprintln!("wc3-launcher: {} not written: {e}", file.display());
     }
 }
@@ -113,7 +120,7 @@ mod tests {
     fn the_script_calls_the_launcher() {
         let dir = std::env::temp_dir().join(format!("wc3-launcher-tools-{}", std::process::id()));
         let (file, launcher) = (dir.join("share/wc3/wc3-run"), dir.join("it's a launcher"));
-        put(&file, &launcher).unwrap();
+        put(&file, &launcher, false).unwrap();
         assert!(is_ours(&file));
         // Gone: said. There: called with `run` and the arguments as given.
         assert_eq!(Command::new(&file).output().unwrap().status.code(), Some(127));
@@ -122,16 +129,40 @@ mod tests {
         let out = Command::new(&file).args(["/a b/War3.exe", "-loadfile", r"Maps\Test\x.w3x"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), r"run|/a b/War3.exe|-loadfile|Maps\Test\x.w3x|");
         // The launcher moved: written again.
-        put(&file, &dir.join("moved")).unwrap();
+        put(&file, &dir.join("moved"), false).unwrap();
         assert!(std::fs::read_to_string(&file).unwrap().contains("/moved'"));
         // A developer's own, a link (to nothing too): left.
         std::fs::write(&file, "theirs").unwrap();
-        put(&file, &launcher).unwrap();
+        put(&file, &launcher, false).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"theirs");
         std::fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink(dir.join("nothing"), &file).unwrap();
-        put(&file, &launcher).unwrap();
+        put(&file, &launcher, false).unwrap();
         assert!(!dir.join("nothing").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An AppImage's script: extracted and run where there's no
+    /// `fusermount` to mount it (a sandbox's PATH), mounted where there is;
+    /// a caller's own value kept.
+    #[test]
+    fn an_appimage_extracted_where_it_cant_be_mounted() {
+        let dir = std::env::temp_dir().join(format!("wc3-launcher-appimage-{}", std::process::id()));
+        let (file, launcher, bin) = (dir.join("wc3-run"), dir.join("launcher.AppImage"), dir.join("bin"));
+        std::fs::create_dir_all(&bin).unwrap();
+        put(&file, &launcher, true).unwrap();
+        std::fs::write(&launcher, "#!/bin/sh\nprintf '%s' \"${APPIMAGE_EXTRACT_AND_RUN-unset}\"\n").unwrap();
+        let exec = |p: &Path| std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        exec(&launcher);
+        let run = |extra: &[(&str, &str)]| {
+            let out = Command::new("/bin/sh").arg(&file).env_clear().env("PATH", &bin).envs(extra.iter().copied()).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert_eq!(run(&[]), "1");
+        assert_eq!(run(&[("APPIMAGE_EXTRACT_AND_RUN", "0")]), "0");
+        std::fs::write(bin.join("fusermount3"), "#!/bin/sh\n").unwrap();
+        exec(&bin.join("fusermount3"));
+        assert_eq!(run(&[]), "unset");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
