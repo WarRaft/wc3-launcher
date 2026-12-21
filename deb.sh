@@ -7,6 +7,7 @@
 set -eu
 umask 022
 cd "$(dirname "$0")"
+. ./target-dir.sh
 
 command -v dpkg-deb >/dev/null || { echo "deb.sh: no dpkg-deb (Debian or Ubuntu)" >&2; exit 1; }
 
@@ -16,7 +17,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 root=$(mktemp -d)/wc3-launcher
 lib=$root/usr/lib/wc3-launcher
 mkdir -p "$lib" "$root/usr/games" "$root/usr/share/applications" "$root/usr/share/icons/hicolor/scalable/apps" "$root/usr/share/doc/wc3-launcher" "$root/DEBIAN"
-install -m 755 -s target/release/wc3-launcher "$lib/"
+install -m 755 -s "$built/release/wc3-launcher" "$lib/"
 ln -s ../lib/wc3-launcher/wc3-launcher "$root/usr/games/wc3-launcher"
 install -m 644 icon/launcher.svg "$root/usr/share/icons/hicolor/scalable/apps/org.warraft.Launcher.svg"
 install -m 644 LICENSE "$root/usr/share/doc/wc3-launcher/copyright"

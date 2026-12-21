@@ -9,7 +9,8 @@
 # build; DRIVE: the folder of its settings and log (target/drive).
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
-bin=${WC3_LAUNCHER:-$here/target/release/wc3-launcher}
+. "$here/target-dir.sh"
+bin=${WC3_LAUNCHER:-$built/release/wc3-launcher}
 at=${DRIVE:-$here/target/drive}
 export WC3_LAUNCHER_DRIVE=${WC3_LAUNCHER_DRIVE:-47126}
 case $1 in

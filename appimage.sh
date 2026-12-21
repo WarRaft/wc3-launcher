@@ -12,6 +12,7 @@
 set -eu
 umask 022
 cd "$(dirname "$0")"
+. ./target-dir.sh
 
 arch=$(uname -m)
 case $arch in x86_64|aarch64) ;; *) echo "appimage.sh: no AppImage for $arch" >&2; exit 1 ;; esac
@@ -35,7 +36,7 @@ ln -sf linuxdeploy-plugin-gtk.sh "$tools/linuxdeploy-plugin-gtk"
 work=$(mktemp -d)
 app=$work/AppDir
 mkdir -p "$app/usr/bin" "$app/usr/share/applications" "$app/usr/share/icons/hicolor/scalable/apps"
-install -m 755 -s target/release/wc3-launcher "$app/usr/bin/"
+install -m 755 -s "$built/release/wc3-launcher" "$app/usr/bin/"
 install -m 644 icon/launcher.svg "$app/usr/share/icons/hicolor/scalable/apps/org.warraft.Launcher.svg"
 # The AppImage's own entry; the launcher writes the user's at start
 # (src/desktop.rs, naming the AppImage's file by $APPIMAGE).

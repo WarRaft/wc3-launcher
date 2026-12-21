@@ -3,6 +3,7 @@
 # (the game, wc3-run, in it), the icon, Info.plist; signed ad hoc.
 set -eu
 cd "$(dirname "$0")"
+. ./target-dir.sh
 
 [ "$(uname)" = Darwin ] || { echo "bundle.sh: macOS only" >&2; exit 1; }
 
@@ -11,7 +12,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app="target/release/Warcraft III.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/wc3-launcher "$app/Contents/MacOS/"
+cp "$built/release/wc3-launcher" "$app/Contents/MacOS/"
 
 cp icon/launcher.icns "$app/Contents/Resources/launcher.icns"
 

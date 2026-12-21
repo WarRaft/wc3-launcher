@@ -8,6 +8,7 @@
 # WC3VM: the ssh name (wc3vm).
 set -e
 cd "$(dirname "$0")/.."
+. ./target-dir.sh
 vm=${WC3VM:-wc3vm}
 at='C:\Games\drive'
 win() { ssh -q -o BatchMode=yes "$vm" "$1"; }
@@ -15,7 +16,7 @@ case $1 in
 install)
     cargo build --release --target x86_64-pc-windows-gnu
     win "if not exist $at mkdir $at"
-    scp -q target/x86_64-pc-windows-gnu/release/wc3-launcher.exe "$vm:C:/Games/drive/"
+    scp -q "$built/x86_64-pc-windows-gnu/release/wc3-launcher.exe" "$vm:C:/Games/drive/"
     ;;
 start)
     game=${2:?the game\'s folder there}

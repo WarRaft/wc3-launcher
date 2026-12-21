@@ -302,6 +302,10 @@ build (cargo's `release/`, `debug/`), nor with `WC3_LAUNCHER_SETTINGS`. Windows 
   `org.warraft.Game`). Run from the .deb, it writes none and removes those
   an earlier run wrote. Run as an AppImage, `Exec` is the AppImage's file
   (`$APPIMAGE`), not the mount it runs from.
+- **Where the binary is**: the package scripts and `tests/drive*.sh` take
+  it from cargo's build folder (`target-dir.sh`: `cargo metadata`; under
+  Work one folder shared by the projects, `Work/target`); the packages,
+  `target/drive` and `target/linuxdeploy` stay in `./target`.
 - **.app** (`bundle.sh`): `target/release/Warcraft III.app` — the launcher, icon,
   `Info.plist` (`org.warraft.Launcher`,
   `Cargo.toml`'s version), ad hoc signed.
