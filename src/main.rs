@@ -15,7 +15,6 @@ mod lobby;
 mod report;
 mod signin;
 mod text;
-mod tools;
 mod ui;
 mod update;
 
@@ -52,21 +51,8 @@ impl Default for Settings {
     }
 }
 
-/// The user's settings folder for wc3: `~/Library/Application Support/wc3`,
-/// `%APPDATA%\wc3`, `$XDG_CONFIG_HOME/wc3` (`~/.config/wc3`).
-/// `WC3_LAUNCHER_SETTINGS`: another (tests: not the user's own).
-pub fn settings_folder() -> Option<PathBuf> {
-    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if let Some(f) = var("WC3_LAUNCHER_SETTINGS") {
-        Some(f)
-    } else if cfg!(target_os = "macos") {
-        var("HOME").map(|h| h.join("Library/Application Support/wc3"))
-    } else if cfg!(windows) {
-        var("APPDATA").map(|a| a.join("wc3"))
-    } else {
-        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config"))).map(|c| c.join("wc3"))
-    }
-}
+/// The user's settings folder for wc3 (wc3-run's too).
+pub use wc3_run::user::folder as settings_folder;
 
 fn settings_file() -> Option<PathBuf> {
     settings_folder().map(|f| f.join("launcher.bni"))
@@ -171,9 +157,9 @@ pub fn check(folder: &Path) -> Game {
 }
 
 /// Another wc3-run to play by instead of the launcher's own: `WC3_RUN` (a
-/// developer's build). Not our script of that name: it calls the launcher.
+/// developer's build).
 pub fn other_run() -> Option<PathBuf> {
-    std::env::var_os("WC3_RUN").map(PathBuf::from).filter(|w| w.is_file() && !tools::is_ours(w))
+    std::env::var_os("WC3_RUN").map(PathBuf::from).filter(|w| w.is_file())
 }
 
 /// The game in `folder` in a process of its own: the launcher itself
@@ -191,17 +177,28 @@ fn game_process(folder: &Path, env: &[(&'static str, String)]) -> Result<std::pr
     Ok(c)
 }
 
-/// The game's environment: `own` (the lobby's) and the graphics chosen
-/// on the Settings page.
+/// The game's environment: `own` (the lobby's), the graphics chosen on
+/// the Settings page and the game's own options.
 fn game_env(own: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
     let mut env = own;
-    env.extend(graphics::env(&Settings::load().graphics));
-    // The game's own options (sound, video, keys ...) kept between runs:
-    // wc3-run keeps its registry key there.
-    if let Some(f) = settings_folder() {
-        env.push(("WC3RUN_REGISTRY", f.join("game.bni").to_string_lossy().into_owned()));
-    }
+    env.extend(wc3_run::user::env());
     env
+}
+
+/// `wc3-launcher run <folder> [arguments]`: the game in this process
+/// (`wc3_run::user::run`), or by [`other_run`] when there's one.
+fn run(args: &[String]) -> i32 {
+    if let Some(other) = other_run() {
+        return match std::process::Command::new(&other).args(args).envs(game_env(Vec::new()).into_iter().filter(|(k, _)| std::env::var_os(k).is_none())).status() {
+            Ok(s) => s.code().unwrap_or(1),
+            Err(e) => {
+                eprintln!("wc3-launcher: {}: {e}", other.display());
+                126
+            }
+        };
+    }
+    wc3_run::game::assets::fetch_by(lobby::fetch_assets);
+    wc3_run::user::run("wc3-launcher", args)
 }
 
 /// The game started: in the window, else in a process of its own (the
@@ -291,10 +288,10 @@ fn main() {
     // the limit raised, started again once; macOS and Windows: build.rs).
     wc3_run::os::big_stack();
     // `wc3-launcher run <folder> [arguments]`: the game alone, as wc3-run
-    // plays it, with the launcher's settings (`tools.rs`).
+    // plays it, with the launcher's settings (`run`).
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("run") {
-        std::process::exit(tools::run(&args[2..]));
+        std::process::exit(run(&args[2..]));
     }
     // `wc3-launcher join <game> [--start]`: a site's game joined without
     // the window, as its Join does (`WARRAFT_TOKEN`; the game's folder the
@@ -354,7 +351,6 @@ fn main() {
     update::at_start();
     #[cfg(target_os = "linux")]
     desktop::install();
-    tools::install();
     game::prepare();
     drive::start();
     ui::run();
@@ -392,7 +388,7 @@ mod tests {
         assert!(Settings::load().colors_to_site);
         assert!(!Settings::load().chat_in_game);
         assert_eq!(Settings::load().graphics, graphics);
-        assert_eq!(graphics::env(&Settings::load().graphics), vec![("WC3RUN_MSAA", "1".to_string()), ("WC3RUN_SHADOWS", "0".to_string())]);
+        assert_eq!(wc3_run::user::env()[..2], [("WC3RUN_MSAA", "1".to_string()), ("WC3RUN_SHADOWS", "0".to_string())]);
         assert_eq!(Settings::load().token.as_deref(), Some("t0k"));
         assert_eq!(Settings::load().hide, hide);
         assert_eq!(Settings::load().game, Some(path));

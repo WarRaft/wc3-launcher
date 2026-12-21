@@ -12,8 +12,7 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   hidden tag sets; each system's file only draws it); `src/game.rs` (the
   game in the window; `game::prepare`, `game::join::hiding`);
   `src/lobby.rs`; `src/signin.rs`; `src/desktop.rs` (Linux entries);
-  `src/report.rs` (each run's report); `src/tools.rs` (wc3-run for Test
-  Map);
+  `src/report.rs` (each run's report);
   `src/text.rs` (words); `build.rs` (linked as wc3-run's).
 - **Build:** `cargo build --release`, beside bni-rs and parser-rs (path
   deps). Linux: GTK ≥ 4.6 (Ubuntu 22.04) and `libgtk-4-dev`. Windows: the
@@ -251,19 +250,13 @@ new process). Play without a lobby shows the game at once. Each system:
 - **A developer's wc3-run** instead of the launcher's own: `WC3_RUN`, for a
   game in a process of its own.
 
-## Reference: wc3-run for other tools
+## Reference: `wc3-launcher run`
 
-VS Code's Test Map and the MCP server look for wc3-run on `PATH` and in
-`~/.local/share/wc3/wc3-run` (macOS `~/Library/Application
-Support/wc3/wc3-run`; wc3-rs `find_wc3_run`). The launcher is one
-itself (`wc3-launcher run`), but where it is nobody knows, so at each
-start it leaves a script there (`tools.rs`): `exec <the launcher> run "$@"`, an AppImage by
-its own file; for an AppImage with no `fusermount`/`fusermount3` on the
-PATH (VS Code's Flatpak: none in its sandbox, so it can't mount itself)
-`APPIMAGE_EXTRACT_AND_RUN=1` first (extracted and run; a caller's own
-value kept). Written when it differs (the launcher moved, this changed); anything there
-not ours (a developer's link) is left; not written by a developer's
-build (cargo's `release/`, `debug/`), nor with `WC3_LAUNCHER_SETTINGS`. Windows needs none.
+`wc3-launcher run <folder> [arguments]`: the game alone in a process of
+its own, as the lobby and Play start it where it isn't in the window
+(`main.rs` `game_process`). VS Code's Test Map doesn't need the launcher:
+`wc3` has wc3-run in it (`wc3 run`). Both run it by `wc3_run::user`, with
+the settings kept here (`[graphics]`, `game.bni`).
 
 ## Reference: sign-in, settings, platform
 
