@@ -60,9 +60,9 @@ jobs:
       - run: rustup target add ${{ matrix.target }} && echo "CARGO_BUILD_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
         if: matrix.target
       # librsvg2-common: GDK's SVG loader, which the AppImage carries.
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libasound2-dev librsvg2-common pkg-config
+      - run: ../wc3-run/.github/apt.sh libgtk-4-dev libasound2-dev librsvg2-common pkg-config
         if: runner.os == 'Linux' && !matrix.windows
-      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 nsis && rustup target add x86_64-pc-windows-gnu
+      - run: ../wc3-run/.github/apt.sh gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 nsis && rustup target add x86_64-pc-windows-gnu
         if: matrix.windows
       - uses: ./wc3-run/.github/actions/cargo-cache
         with: { name: "${{ matrix.name }}", project: wc3-launcher, target: wc3-launcher/target }
