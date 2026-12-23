@@ -31,6 +31,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -3820,7 +3821,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "storm-rs"
 version = "0.1.0"
-source = "git+https://github.com/WarRaft/storm-rs#bf710586f2f3e91192aa178c696e1ece79a3e758"
+source = "git+https://github.com/WarRaft/storm-rs#adcb8360d324b36a63b0b6e7ef723bc3200d6f27"
 dependencies = [
  "byteorder",
  "bzip2",
@@ -4813,6 +4814,7 @@ dependencies = [
  "cranelift-native",
  "crc32fast",
  "env_logger",
+ "flate2",
  "iced-x86",
  "jass-state",
  "jass-vm",
@@ -4827,6 +4829,7 @@ dependencies = [
  "rustc-hash 2.1.3",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "storm-rs",
  "swash",
  "symphonia",

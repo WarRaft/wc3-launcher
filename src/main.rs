@@ -173,7 +173,8 @@ fn game_process(folder: &Path, env: &[(&'static str, String)]) -> Result<std::pr
             c
         }
     };
-    c.arg(folder).envs(env.iter().map(|(k, v)| (*k, v))).current_dir(folder);
+    // In a window (wc3-run without `-window`: the whole screen).
+    c.arg(folder).arg("-window").envs(env.iter().map(|(k, v)| (*k, v))).current_dir(folder);
     Ok(c)
 }
 
