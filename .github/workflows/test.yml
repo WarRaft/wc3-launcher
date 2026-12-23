@@ -1,25 +1,51 @@
 name: test
-on: [push, pull_request, workflow_dispatch]
+# The tests, and the release build of every system beside them, each a job
+# of its own: they share nothing built. Not on a tag: its commit is main's,
+# tested there. What main's builds leave (wc3-run's action cargo-cache),
+# release.yml starts from: a build of one `name` there and here.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15-intel, windows-latest, ubuntu-latest, ubuntu-22.04-arm]
+        include:
+          - { runner: macos-15-intel, name: test-macos, run: cargo test }
+          - { runner: windows-latest, name: test-windows, run: cargo test }
+          - { runner: ubuntu-latest, name: test-linux-x64, run: cargo test }
+          - { runner: ubuntu-22.04-arm, name: test-linux-arm64, run: cargo test }
+          # The launcher is x86-64 (Game.dll is); built on Apple Silicon,
+          # GitHub's Intel Macs being several times slower.
+          - { runner: macos-15, name: macos, target: x86_64-apple-darwin, run: cargo build --release }
+          - { runner: windows-latest, name: windows-msvc, run: cargo build --release }
+          # The installer's Windows build (release.yml's).
+          - { runner: ubuntu-latest, name: windows, mingw: true, run: cargo build --release --target x86_64-pc-windows-gnu }
+          - { runner: ubuntu-22.04, name: linux-x64, run: cargo build --release }
+          - { runner: ubuntu-22.04-arm, name: linux-arm64, run: cargo build --release }
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
         working-directory: wc3-launcher
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with: { path: wc3-launcher }
       # The crates by path (wc3-run's and theirs), side by side as in the
       # developer's folder: wc3-run's own CI's list.
-      - run: for r in wc3-run parser-rs bni-rs blp-rs mdx-rs w3g-rs jass-rs jass-vm jass-state zinc-rs wc3-build as-rs doo-rs lua-rs slk-rs w3abdhqtu-rs w3c-rs w3i-rs w3r-rs w3s-rs wtg-rs w3e-rs as-cpp; do git clone -q --depth 1 "https://github.com/WarRaft/$r" "../$r"; done
+      - run: echo wc3-run parser-rs bni-rs blp-rs mdx-rs w3g-rs jass-rs jass-vm jass-state zinc-rs wc3-build as-rs doo-rs lua-rs slk-rs w3abdhqtu-rs w3c-rs w3i-rs w3r-rs w3s-rs wtg-rs w3e-rs as-cpp | xargs -n1 -P8 sh -c 'git clone -q --depth 1 "https://github.com/WarRaft/$0" "../$0"'
         shell: bash
+      - run: rustup target add ${{ matrix.target }} && echo "CARGO_BUILD_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
+        if: matrix.target
       - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libasound2-dev
-        if: runner.os == 'Linux'
-      - uses: Swatinem/rust-cache@v2
-        with: { workspaces: "wc3-launcher -> target" }
-      - run: cargo test
-      - run: cargo build --release
+        if: runner.os == 'Linux' && !matrix.mingw
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 && rustup target add x86_64-pc-windows-gnu
+        if: matrix.mingw
+      - uses: ./wc3-run/.github/actions/cargo-cache
+        with: { name: "${{ matrix.name }}", project: wc3-launcher, target: wc3-launcher/target }
+      - run: ${{ matrix.run }}
+      - run: python3 "$CARGO_CACHE_ACTION/prune.py"
