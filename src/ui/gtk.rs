@@ -1379,6 +1379,7 @@ fn start_game(ui: &Rc<Ui>, a: crate::game::Asked) {
     let with_chat = ui.settings.borrow().chat_in_game;
     let chat = if with_chat { column_widths(mw).1 } else { 0 };
     let beside = if with_chat { chat + 28 } else { 0 };
+    let full = crate::graphics::full_screen(&ui.settings.borrow().graphics);
     let h = (((mh as f64 * 0.75).min((mw as f64 * 0.95 - beside as f64) * 0.75) / 8.0).floor() * 8.0) as i32;
     let w = (h as f64 * 4.0 / 3.0).round() as i32;
     let mut child = ui.columns.first_child();
@@ -1391,10 +1392,57 @@ fn start_game(ui: &Rc<Ui>, a: crate::game::Asked) {
     let area = gtk::DrawingArea::builder().content_width(w).content_height(h).width_request(w).height_request(h).focusable(true).can_focus(true).hexpand(false).vexpand(false).halign(gtk::Align::Start).valign(gtk::Align::Start).build();
     area.set_cursor_from_name(Some("none"));
     ui.columns.prepend(&area);
-    ui.chat_column.set_hexpand(true);
-    window.set_resizable(false);
     window.set_default_size(w + beside, h);
     ui.chat_column.set_width_request(chat);
+    // The whole screen: the widget all of it but the chat.
+    let whole = move |window: &gtk::ApplicationWindow, area: &gtk::DrawingArea, chat: &gtk::Box, on: bool| {
+        area.set_hexpand(on);
+        area.set_vexpand(on);
+        let align = if on { gtk::Align::Fill } else { gtk::Align::Start };
+        area.set_halign(align);
+        area.set_valign(align);
+        chat.set_hexpand(!on);
+        // A window that can't be resized keeps its size on the whole screen
+        // (Mutter holds it to its largest one), till a frame has told the
+        // compositor it can: asked for after that.
+        if on && !window.is_resizable() {
+            window.set_resizable(true);
+            window.queue_draw();
+            let window = window.clone();
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+                // (Not if it was turned back meanwhile.)
+                if window.is_resizable() {
+                    window.fullscreen();
+                }
+            });
+        } else if on {
+            window.fullscreen();
+        } else {
+            window.unfullscreen();
+            window.set_default_size(w + beside, h);
+            window.set_resizable(false);
+        }
+    };
+    whole(window, &area, &ui.chat_column, full);
+    // Alt+Enter: from the game's events' turn, done at GTK's own.
+    let u = ui.clone();
+    let on_area = area.clone();
+    TOGGLE.with_borrow_mut(|t| {
+        *t = Some(Box::new(move || {
+            let on = !crate::graphics::full_screen(&u.settings.borrow().graphics);
+            crate::graphics::set_full_screen(&mut u.settings.borrow_mut(), on);
+            whole(&u.window, &on_area, &u.chat_column, on);
+        }))
+    });
+    wc3_run::win::host::on_fullscreen_key(|| {
+        gtk::glib::idle_add_local_once(|| {
+            TOGGLE.with_borrow(|t| {
+                if let Some(t) = t {
+                    t()
+                }
+            })
+        });
+    });
     input(&area);
     window.connect_is_active_notify(|w| wc3_run::win::host::embed_focused(w.is_active()));
     *ui.game_area.borrow_mut() = Some(area.clone());
@@ -1407,18 +1455,26 @@ fn start_game(ui: &Rc<Ui>, a: crate::game::Asked) {
     };
     let asked = RefCell::new(Some(a));
     let screen = ((mw as f64 * scale) as u32, (mh as f64 * scale) as u32);
+    let u = ui.clone();
+    let began = std::time::Instant::now();
     area.add_tick_callback(move |area, _| {
-        // Laid out at its size (the window resized first).
-        let Some(at) = place(area).filter(|_| area.width() == w && area.height() == h) else { return gtk::glib::ControlFlow::Continue };
+        // Laid out at its size (the window resized first); the whole
+        // screen's (not given in 3 s: whatever the window is).
+        let there = if full { u.window.is_fullscreen() && area.width() > w && u.window.height() >= mh || began.elapsed().as_secs() >= 3 } else { area.width() == w && area.height() == h };
+        let Some(at) = place(area).filter(|_| there) else { return gtk::glib::ControlFlow::Continue };
         let Some(a) = asked.borrow_mut().take() else { return gtk::glib::ControlFlow::Break };
         area.grab_focus();
         let size = (area.width() as f64, area.height() as f64);
         // The surface kept over the widget (the window's frame can change).
-        let was = Cell::new(at);
+        let was = Cell::new((at, size));
         area.add_tick_callback(move |area, _| {
-            if let Some(p) = place(area).filter(|p| *p != was.get()) {
-                was.set(p);
-                wc3_run::win::host::embed_move(p.0, p.1);
+            if let Some(p) = place(area).map(|p| (p, (area.width() as f64, area.height() as f64))).filter(|p| *p != was.get()) {
+                let resized = was.replace(p).1 != p.1;
+                if resized {
+                    wc3_run::win::host::embed_resize(p.0, p.1);
+                } else {
+                    wc3_run::win::host::embed_move(p.0.0, p.0.1);
+                }
             }
             gtk::glib::ControlFlow::Continue
         });
@@ -1428,6 +1484,11 @@ fn start_game(ui: &Rc<Ui>, a: crate::game::Asked) {
         });
         gtk::glib::ControlFlow::Break
     });
+}
+
+thread_local! {
+    /// The whole screen taken or left (Alt+Enter in the game).
+    static TOGGLE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
 /// GTK's events taken (none waited for): at the game's pumps.

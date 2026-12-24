@@ -62,6 +62,8 @@ fn icon(page: Page) -> (&'static str, (f64, f64, f64)) {
 struct Ivars {
     window: OnceCell<Retained<NSWindow>>,
     settings: RefCell<Settings>,
+    /// The game asked for, its window on its way to the whole screen.
+    starting: RefCell<Option<crate::game::Asked>>,
     lobby: OnceCell<Lobby>,
     // The side: the user, the menu, what was done last.
     user: OnceCell<Retained<NSTextField>>,
@@ -295,6 +297,24 @@ define_class!(
             objc2::runtime::Bool::YES
         }
 
+        /// The game's window on the whole screen: the game asked for begins
+        /// at its size.
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn window_did_enter_full_screen(&self, _: &NSNotification) {
+            crate::graphics::set_full_screen(&mut self.ivars().settings.borrow_mut(), true);
+            self.begin_soon();
+        }
+
+        #[unsafe(method(windowDidFailToEnterFullScreen:))]
+        fn window_did_fail_to_enter_full_screen(&self, _: &NSWindow) {
+            self.begin_soon();
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn window_did_exit_full_screen(&self, _: &NSNotification) {
+            crate::graphics::set_full_screen(&mut self.ivars().settings.borrow_mut(), false);
+        }
+
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _: &NSNotification) {
             NSApplication::sharedApplication(self.mtm()).terminate(None);
@@ -371,13 +391,17 @@ define_class!(
         #[unsafe(method(startGame:))]
         fn start_game(&self, _: Option<&AnyObject>) {
             let Some(a) = self.ivars().asked.borrow_mut().take() else { return };
+            if self.ivars().game_view.get().is_some() {
+                return;
+            }
             let mtm = self.mtm();
             let window = self.ivars().window.get().unwrap();
             let screen = objc2_app_kit::NSScreen::mainScreen(mtm).map(|s| s.visibleFrame().size.height).unwrap_or(900.0);
             let h = (screen * 0.75 / 8.0).round() * 8.0;
             let w = (h * 4.0 / 3.0).round();
             // The title bar the window's own again (the game under none of it).
-            window.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable);
+            window.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable);
+            window.setCollectionBehavior(objc2_app_kit::NSWindowCollectionBehavior::FullScreenPrimary);
             window.setTitlebarAppearsTransparent(false);
             window.setTitleVisibility(NSWindowTitleVisibility::Visible);
             // The chat beside it, or the game the whole window (the switch).
@@ -387,17 +411,41 @@ define_class!(
             let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, w + chat_w, h));
             content.setWantsLayer(true);
             let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, w, h));
+            // (The window made larger: the game with it, the chat its width.)
+            view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
             content.addSubview(&view);
             let chat = self.ivars().chat_column.get().unwrap();
             chat.removeFromSuperview();
             if chat_w > 0.0 {
                 chat.setFrame(rect(w, 0.0, CHAT, h));
+                chat.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewHeightSizable);
                 content.addSubview(chat);
             }
             window.setContentView(Some(&content));
             window.makeKeyAndOrderFront(None);
             let _ = self.ivars().game_view.set(view.clone());
-            let ptr = Retained::into_raw(view) as *mut std::ffi::c_void;
+            // Alt+Enter, Ctrl+Cmd+F in the game: from its events' turn,
+            // done at AppKit's own.
+            wc3_run::win::host::on_fullscreen_key(|| {
+                let Some(mtm) = MainThreadMarker::new() else { return };
+                if let Some(w) = NSApplication::sharedApplication(mtm).mainWindow() {
+                    // SAFETY: a window's own action, with no sender.
+                    let _: () = unsafe { msg_send![&*w, performSelector: sel!(toggleFullScreen:), withObject: None::<&AnyObject>, afterDelay: 0.0f64] };
+                }
+            });
+            *self.ivars().starting.borrow_mut() = Some(a);
+            if crate::graphics::full_screen(&self.ivars().settings.borrow().graphics) {
+                window.toggleFullScreen(None);
+            } else {
+                self.begin_soon();
+            }
+        }
+
+        /// The game asked for run in its view, the size it is now.
+        #[unsafe(method(beginGame:))]
+        fn begin_game(&self, _: Option<&AnyObject>) {
+            let Some(a) = self.ivars().starting.borrow_mut().take() else { return };
+            let ptr = Retained::into_raw(self.ivars().game_view.get().unwrap().clone()) as *mut std::ffi::c_void;
             wc3_run::win::host::embed(ptr);
             crate::game::run(a);
         }
@@ -1118,6 +1166,17 @@ impl Launcher {
         if !crate::drive::driven() {
             #[allow(deprecated)]
             app.activateIgnoringOtherApps(true);
+        }
+    }
+
+    /// The game begun at the loop's next turn, not inside the window's
+    /// notice (it never returns).
+    fn begin_soon(&self) {
+        if self.ivars().starting.borrow().is_some() {
+            // SAFETY: the target outlives the timer (the application's delegate).
+            unsafe {
+                let _ = NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(0.0, self, sel!(beginGame:), None, false);
+            }
         }
     }
 

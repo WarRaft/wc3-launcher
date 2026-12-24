@@ -22,6 +22,11 @@ pub enum Kind {
 /// The settings, in the page's order.
 pub const SETTINGS: &[Setting] = &[
     Setting {
+        key: SCREEN,
+        title: ("The game", "Игра", "游戏"),
+        kind: Kind::Choice(&[("In a window", "В окне", "窗口", ""), ("Full screen (Alt+Enter)", "На весь экран (Alt+Enter)", "全屏 (Alt+Enter)", "1")]),
+    },
+    Setting {
         key: "antialiasing",
         title: ("Antialiasing", "Сглаживание", "抗锯齿"),
         kind: Kind::Choice(&[("Off", "Выкл.", "关", "1"), ("2×", "2×", "2×", "2"), ("4×", "4×", "4×", ""), ("8×", "8×", "8×", "8")]),
@@ -49,6 +54,25 @@ pub const SETTINGS: &[Setting] = &[
     Setting { key: "all_lights", title: ("Every light source at once", "Все источники света сразу", "同时显示所有光源"), kind: Kind::Switch },
     Setting { key: "smooth_foliage", title: ("Smooth foliage edges", "Сглаживание краёв листвы", "平滑树叶边缘"), kind: Kind::Switch },
 ];
+
+/// The launcher's own among them (not the game's environment): the window
+/// on the whole screen while the game's in it.
+const SCREEN: &str = "screen";
+
+/// Whether the game is played on the whole screen.
+pub fn full_screen(kept: &[(String, String)]) -> bool {
+    kept.iter().any(|(k, v)| k == SCREEN && v == "1")
+}
+
+/// The whole screen taken or left while playing: kept for the next game.
+pub fn set_full_screen(settings: &mut crate::Settings, on: bool) {
+    if full_screen(&settings.graphics) != on {
+        choose(&mut settings.graphics, 0, usize::from(on));
+        if let Err(e) = settings.save() {
+            log::warn!("the settings not saved: {e}");
+        }
+    }
+}
 
 /// Words in the interface's language (English, Russian, Chinese).
 pub fn words(w: (&'static str, &'static str, &'static str)) -> &'static str {
@@ -110,19 +134,22 @@ mod tests {
             choose(&mut kept, at, i);
             assert!(kept.is_empty(), "{}", s.key);
         }
-        // Each one is known to wc3-run.
-        assert!(SETTINGS.iter().map(|s| s.key).eq(wc3_run::user::GRAPHICS.iter().map(|g| g.0)));
+        // Each one but the launcher's own is known to wc3-run.
+        assert!(SETTINGS.iter().skip(1).map(|s| s.key).eq(wc3_run::user::GRAPHICS.iter().map(|g| g.0)));
     }
 
     #[test]
     fn chosen_given() {
         let mut kept = Vec::new();
-        choose(&mut kept, 0, 0); // antialiasing off
-        choose(&mut kept, 3, 0); // shadows off
+        choose(&mut kept, 1, 0); // antialiasing off
+        choose(&mut kept, 4, 0); // shadows off
         assert_eq!(kept, vec![("antialiasing".to_string(), "1".to_string()), ("shadows".to_string(), "0".to_string())]);
-        assert_eq!(shown(&kept, 0), 0);
-        assert_eq!(shown(&kept, 3), 0);
-        choose(&mut kept, 3, 1);
+        assert_eq!(shown(&kept, 1), 0);
+        assert_eq!(shown(&kept, 4), 0);
+        choose(&mut kept, 4, 1);
         assert_eq!(kept, vec![("antialiasing".to_string(), "1".to_string())]);
+        assert!(!full_screen(&kept));
+        choose(&mut kept, 0, 1);
+        assert!(full_screen(&kept));
     }
 }

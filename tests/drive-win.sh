@@ -3,6 +3,8 @@
 # signed-in user's desktop session (ssh has none of its own), driven over ssh.
 #   tests/drive-win.sh install             builds and copies it (C:\Games\drive)
 #   tests/drive-win.sh start <game folder> tests/drive-win.sh stop
+#   TAKEN=6F000000 tests/drive-win.sh start ...   that address taken in it
+#                                          before it runs (tests/taken.ps1)
 #   tests/drive-win.sh fetch <file there> <file here>
 #   tests/drive-win.sh <command> ...       as `wc3-launcher drive`
 # WC3VM: the ssh name (wc3vm).
@@ -22,8 +24,10 @@ start)
     game=${2:?the game\'s folder there}
     d=$(mktemp -d)
     printf '[game]\r\nfolder="%s"\r\n' "$game" > "$d/launcher.bni"
-    printf 'set WC3_LAUNCHER_DRIVE=47126\r\nset WC3_LAUNCHER_SETTINGS=%s\r\nset WC3_LAUNCHER_NO_UPDATE=1\r\nset WC3RUN_ACTIVE=1\r\n%s\\wc3-launcher.exe > %s\\out.txt 2>&1\r\n' "$at" "$at" "$at" > "$d/start.cmd"
-    scp -q "$d/launcher.bni" "$d/start.cmd" "$vm:C:/Games/drive/"
+    exe="$at\\wc3-launcher.exe"
+    [ -n "$TAKEN" ] && exe="powershell -NoProfile -ExecutionPolicy Bypass -File $at\\taken.ps1 $exe $TAKEN"
+    printf 'set WC3_LAUNCHER_DRIVE=47126\r\nset WC3_LAUNCHER_SETTINGS=%s\r\nset WC3_LAUNCHER_NO_UPDATE=1\r\nset WC3RUN_ACTIVE=1\r\n%s > %s\\out.txt 2>&1\r\n' "$at" "$exe" "$at" > "$d/start.cmd"
+    scp -q "$d/launcher.bni" "$d/start.cmd" tests/taken.ps1 "$vm:C:/Games/drive/"
     rm -r "$d"
     win "schtasks /create /tn wc3drive /tr $at\\start.cmd /sc once /st 00:00 /it /f >nul 2>&1 & schtasks /run /tn wc3drive >nul"
     "$0" list > /dev/null && echo started

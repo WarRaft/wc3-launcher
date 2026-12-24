@@ -19,7 +19,7 @@ use std::cell::Cell;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontIndirectW, CreateSolidBrush, DeleteObject, FillRect, GetSysColor, GetSysColorBrush, HBITMAP, HBRUSH, HDC, HFONT, InvalidateRect, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT};
+use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontIndirectW, CreateSolidBrush, DeleteObject, FillRect, GetSysColor, GetSysColorBrush, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, HBITMAP, HBRUSH, HDC, HFONT, InvalidateRect, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -189,7 +189,10 @@ struct Ui {
 }
 
 /// The game's size in the window's pixels, while it runs.
-static GAME_AT: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
+static GAME_AT: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+/// Alt+Enter in the game: the whole screen, or the window back (posted
+/// from the game's events' turn, done at the window's own).
+const FULL_SCREEN: u32 = WM_APP + 40;
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
@@ -1168,6 +1171,17 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             crate::drive::step(&Driven(hwnd));
             LRESULT(0)
         }
+        FULL_SCREEN if crate::game::running() => {
+            let on = with_ui(|ui| {
+                let on = !crate::graphics::full_screen(&ui.settings.graphics);
+                crate::graphics::set_full_screen(&mut ui.settings, on);
+                on
+            });
+            if let Some((gw, gh)) = on.and_then(|on| lay_out_game(hwnd, on)) {
+                wc3_run::win::host::embed_resize((0, 0), (gw as u32, gh as u32));
+            }
+            LRESULT(0)
+        }
         // Closing while the game runs asks the game (in a game it asks first).
         WM_CLOSE if crate::game::running() => {
             crate::game::close();
@@ -1176,7 +1190,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         // A click on the game (a child window of winit's): the keys its.
         WM_PARENTNOTIFY if crate::game::running() && matches!((wparam.0 & 0xFFFF) as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
-            if GAME_AT.get().is_some_and(|g| x < g.0) {
+            if GAME_AT.lock().unwrap().is_some_and(|g| x < g.0) {
                 game_focus(hwnd);
             }
             LRESULT(0)
@@ -1738,30 +1752,53 @@ pub fn run() {
     }
 }
 
-/// The game in the window, the chat beside it: the window the game's size
-/// (4:3, three quarters of the work area's height, the chat within its
-/// width) and the chat's column; the side and the pages hidden; the game
-/// a child window of winit's at the window's left (wc3-run's `embed_in`).
-/// Never returns (the game's end starts the launcher again).
+/// The game in the window (`lay_out_game`), a child window of winit's at
+/// the window's left (wc3-run's `embed_in`). Never returns (the game's end
+/// starts the launcher again).
 fn start_game(hwnd: HWND, a: crate::game::Asked) {
-    let (scale, chat_ids, with_chat) = match with_ui(|ui| (ui.scale, [ui.chat_rooms, ui.chat_log, ui.chat], ui.settings.chat_in_game)) {
-        Some(x) => x,
-        None => return,
-    };
+    let full = with_ui(|ui| crate::graphics::full_screen(&ui.settings.graphics)).unwrap_or(false);
+    let Some((gw, gh)) = lay_out_game(hwnd, full) else { return };
+    // Enter in the chat's line says it (IsDialogMessage's IDOK isn't
+    // there: the game's pumps take the window's messages).
+    if let Some(chat) = with_ui(|ui| ui.chat) {
+        let _ = unsafe { SetWindowSubclass(chat, Some(chat_enter), 2, 0) };
+    }
+    static LAUNCHER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    LAUNCHER.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
+    wc3_run::win::host::on_fullscreen_key(|| {
+        let hwnd = HWND(LAUNCHER.load(std::sync::atomic::Ordering::Relaxed) as *mut _);
+        let _ = unsafe { PostMessageW(Some(hwnd), FULL_SCREEN, WPARAM(0), LPARAM(0)) };
+    });
+    wc3_run::win::host::embed_in(hwnd.0 as isize, (0, 0), (gw as u32, gh as u32));
+    crate::game::run(a);
+}
+
+/// The window laid out for the game, the chat beside it (the side and the
+/// pages hidden): the game 4:3, three quarters of the work area's height,
+/// the chat within its width; or (`full`) the window the whole screen it's
+/// on, with no frame, the game all of it but the chat. The game's size.
+fn lay_out_game(hwnd: HWND, full: bool) -> Option<(i32, i32)> {
+    let (scale, chat_ids, with_chat) = with_ui(|ui| (ui.scale, [ui.chat_rooms, ui.chat_log, ui.chat], ui.settings.chat_in_game))?;
     let px = |v: i32| (v as f64 * scale).round() as i32;
     unsafe {
-        let mut work = RECT::default();
-        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut screen);
+        let (work, screen) = (screen.rcWork, screen.rcMonitor);
         let (ww, wh) = ((work.right - work.left) as f64, (work.bottom - work.top) as f64);
         // The chat beside it (the switch), or the game the whole window.
         let chat_w = if with_chat { px(CHAT) } else { 0 };
-        let gh = ((wh * 0.75).min((ww * 0.95 - chat_w as f64) * 0.75) / 8.0).floor() as i32 * 8;
-        let gw = (gh as f64 * 4.0 / 3.0).round() as i32;
-        let _ = GAME_AT.set((gw, gh));
+        let (gw, gh) = if full {
+            (screen.right - screen.left - chat_w, screen.bottom - screen.top)
+        } else {
+            let gh = ((wh * 0.75).min((ww * 0.95 - chat_w as f64) * 0.75) / 8.0).floor() as i32 * 8;
+            ((gh as f64 * 4.0 / 3.0).round() as i32, gh)
+        };
+        let was = GAME_AT.lock().unwrap().replace((gw, gh));
         let say = GetDlgItem(Some(hwnd), SAY as i32).unwrap_or_default();
         let chat: Vec<HWND> = if with_chat { chat_ids.into_iter().chain([say]).collect() } else { Vec::new() };
-        // The rest hidden (the side, the pages, the lines between).
-        let mut c = GetWindow(hwnd, GW_CHILD).unwrap_or_default();
+        // The rest hidden (the side, the pages, the lines between), once:
+        // the game's window is among them later.
+        let mut c = if was.is_none() { GetWindow(hwnd, GW_CHILD).unwrap_or_default() } else { HWND::default() };
         while !c.is_invalid() {
             if !chat.contains(&c) {
                 let _ = ShowWindow(c, SW_HIDE);
@@ -1777,19 +1814,23 @@ fn start_game(hwnd: HWND, a: crate::game::Asked) {
         place(chat_ids[1], px(56), cw, gh - px(56 + 64), cx);
         place(chat_ids[2], gh - px(48), cw - px(84), px(26), cx);
         place(say, gh - px(50), px(76), px(30), cx + cw - px(76));
-        // Enter in the chat's line says it (IsDialogMessage's IDOK isn't
-        // there: the game's pumps take the window's messages).
-        let _ = SetWindowSubclass(chat_ids[2], Some(chat_enter), 2, 0);
+        let frame = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let style = WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32);
+        let style = if full { WINDOW_STYLE(style.0 & !frame.0) | WS_POPUP } else { WINDOW_STYLE(style.0 & !WS_POPUP.0) | frame };
+        SetWindowLongW(hwnd, GWL_STYLE, style.0 as i32);
+        if full {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOP), screen.left, screen.top, gw + chat_w, gh, SWP_FRAMECHANGED);
+            let _ = InvalidateRect(Some(hwnd), None, true);
+            return Some((gw, gh));
+        }
         let mut r = RECT { left: 0, top: 0, right: gw + chat_w, bottom: gh };
         let _ = AdjustWindowRect(&mut r, style, false);
         let (ow, oh) = (r.right - r.left, r.bottom - r.top);
         let (x, y) = (work.left + ((work.right - work.left) - ow).max(0) / 2, work.top + ((work.bottom - work.top) - oh).max(0) / 2);
-        let _ = SetWindowPos(hwnd, None, x, y, ow, oh, SWP_NOZORDER);
+        let _ = SetWindowPos(hwnd, None, x, y, ow, oh, SWP_NOZORDER | SWP_FRAMECHANGED);
         let _ = InvalidateRect(Some(hwnd), None, true);
-        wc3_run::win::host::embed_in(hwnd.0 as isize, (0, 0), (gw as u32, gh as u32));
+        Some((gw, gh))
     }
-    crate::game::run(a);
 }
 
 /// The chat's line in the game: Enter says it, the keys the game's again.
@@ -1807,7 +1848,7 @@ extern "system" fn chat_enter(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM,
 
 /// The keys the game's: its child window (at the window's left) focused.
 fn game_focus(hwnd: HWND) {
-    let Some(&(gw, gh)) = GAME_AT.get() else { return };
+    let Some((gw, gh)) = *GAME_AT.lock().unwrap() else { return };
     unsafe {
         // The visible one there (the hidden pages are under it too).
         let child = ChildWindowFromPointEx(hwnd, windows::Win32::Foundation::POINT { x: gw / 2, y: gh / 2 }, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);

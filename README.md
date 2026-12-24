@@ -199,8 +199,10 @@ at the side's bottom: Rules):
 
 **The main thread's stack** is 64 MB, where the game runs: macOS and
 Windows by the program's header (build.rs), Linux by the limit raised and
-the launcher started again once (`wc3_run::os::big_stack`); 8 MB wasn't
-enough for a replay's deep frees.
+the launcher started again once (`wc3_run::os::process_ready`); 8 MB
+wasn't enough for a replay's deep frees. On Windows the same call keeps
+Game.dll's address free (wc3-run's README): the task list may show two
+launchers, the first waiting for the second.
 
 **In the game:** wc3-run in the launcher's process (`game.rs`), on the
 main thread, the window's events taken at the game's pumps; the window
@@ -209,10 +211,19 @@ within the screen's width) with the chat column beside it; the chat field
 clicked takes the keys, the game clicked takes them back, Enter says the
 line and returns keys. Closing or Quit asks the game to close (in a game
 it asks first); the game's end starts the launcher again (exec; Windows: a
-new process). Play without a lobby shows the game at once. Each system:
+new process). Play without a lobby shows the game at once.
+
+**The whole screen:** Settings → The game (`[graphics] screen`, 1; the
+launcher's own key, not given to wc3-run), and Alt+Enter while playing
+(macOS: Ctrl+Cmd+F, the green button), kept for the next game. The chat
+column stays beside it if it's shown in the game. Started so, the game
+has the screen's resolution; turned while playing, its picture is scaled
+(wc3-run's `embed_resize`). Each system:
 
 - **macOS:** an `NSView` the game draws in, AppKit's events read from
-  its queue (wc3-run's `host/embed.rs`).
+  its queue (wc3-run's `host/embed.rs`). The whole screen: the window's
+  own (a Space); the game begins once the window is there
+  (`windowDidEnterFullScreen`), at the loop's next turn.
 - **Linux:** a `DrawingArea` the game's size, the game's surface over it
   (Wayland subsurface or X11 child window: wc3-run's
   `host/embed_linux.rs`); the area's controllers give the game the pointer,
@@ -221,13 +232,16 @@ new process). Play without a lobby shows the game at once. Each system:
   activity its focus. The game starts once the area is laid out at its
   size (a tick callback), from an idle callback (the window's timer free to
   fire in the game's pumps). GTK draws with cairo (`GSK_RENDERER`, unless
-  set): wgpu's GL and GTK's on one thread clash on X11.
+  set): wgpu's GL and GTK's on one thread clash on X11. The whole screen:
+  the window made resizable first, a frame later `fullscreen()` (asked at
+  once, Mutter keeps it at its largest size, still the old one).
 - **Windows:** winit's child window (wc3-run's `embed_in`) at the left of
   the client area; the side and the pages hidden, the chat moved beside.
   A click on the game (`WM_PARENTNOTIFY`) and the window's own focus
   (`WM_SETFOCUS`) give the game's child the keys (the visible child there:
   `ChildWindowFromPointEx`); Enter in the chat's line by a subclass (no
-  `IsDialogMessage` in the game's pumps). Started from the timer outside
+  `IsDialogMessage` in the game's pumps). The whole screen: the window
+  without a frame, its monitor's size (`lay_out_game`). Started from the timer outside
   the state's borrow (the game's pumps send the window its messages).
 
 ## Reference: the lobby
@@ -348,6 +362,10 @@ it listens on 127.0.0.1; `wc3-launcher drive <command>` sends one.
   settings in `target/drive`, nobody's token. The commands: `drive.rs`'s top.
 - `tests/drive-win.sh install`, `start 'C:\Games\WC3'`, the same commands:
   the Windows VM from the Mac, in the signed-in user's session.
+- `TAKEN=6F000000 tests/drive-win.sh start ...`: Game.dll's address taken
+  in the launcher before it runs (`tests/taken.ps1`): the game must start
+  as ever. `tests/once.ps1`: how many processes `run` makes of itself (1; a
+  few with the address taken), after any change to `process_ready`.
 - `list` ends with the launcher's other windows (`Window "Choose…"`): a
   dialog opened or not. They're the system's, not driven; on macOS a modal
   one stops the timer till it's closed.

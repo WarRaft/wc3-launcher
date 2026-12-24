@@ -286,8 +286,9 @@ pub fn status(game: Option<&Path>) -> (String, bool) {
 
 fn main() {
     // The game runs on the main thread (game.rs): its stack 64 MB (Linux:
-    // the limit raised, started again once; macOS and Windows: build.rs).
-    wc3_run::os::big_stack();
+    // the limit raised, started again once; macOS and Windows: build.rs);
+    // Windows: the addresses its modules need kept for it.
+    wc3_run::os::process_ready();
     // `wc3-launcher run <folder> [arguments]`: the game alone, as wc3-run
     // plays it, with the launcher's settings (`run`).
     let args: Vec<String> = std::env::args().collect();
