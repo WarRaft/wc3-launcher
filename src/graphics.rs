@@ -46,6 +46,7 @@ pub const SETTINGS: &[Setting] = &[
     Setting { key: "ambient_occlusion", title: ("Ambient occlusion", "Затенение окружения (SSAO)", "环境光遮蔽 (SSAO)"), kind: Kind::Switch },
     Setting { key: "reflections", title: ("Reflections in water", "Отражения в воде", "水面反射"), kind: Kind::Switch },
     Setting { key: "pixel_lights", title: ("Per-pixel lighting", "Попиксельное освещение", "逐像素光照"), kind: Kind::Switch },
+    Setting { key: "all_lights", title: ("Every light source at once", "Все источники света сразу", "同时显示所有光源"), kind: Kind::Switch },
     Setting { key: "smooth_foliage", title: ("Smooth foliage edges", "Сглаживание краёв листвы", "平滑树叶边缘"), kind: Kind::Switch },
 ];
 
