@@ -4771,7 +4771,7 @@ dependencies = [
 
 [[package]]
 name = "wc3-launcher"
-version = "0.0.30"
+version = "0.0.31"
 dependencies = [
  "base64 0.22.1",
  "bni-rs",
@@ -4814,7 +4814,6 @@ dependencies = [
  "cranelift-native",
  "crc32fast",
  "env_logger",
- "flate2",
  "iced-x86",
  "jass-state",
  "jass-vm",
