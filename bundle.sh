@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 
 [ "$(uname)" = Darwin ] || { echo "bundle.sh: macOS only" >&2; exit 1; }
 
-cargo build --release
+build
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app="target/release/Warcraft III.app"
 rm -rf "$app"

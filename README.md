@@ -19,12 +19,18 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   manifest (common controls, per-monitor DPI) by `embed-resource`. **Never
   run plain `cargo fmt` here.**
 - **Package:** `./bundle.sh` (macOS .app), `./installer.sh` (Windows NSIS),
-  `./deb.sh` (Linux .deb), `./appimage.sh` (Linux AppImage). **Release:** `./publish.sh [version]` — bumps,
-  commits, tags `v<version>`, pushes; `.github/workflows/release.yml`
-  builds the launcher and the installers (the .app on an Intel Mac, MinGW
-  for Windows, the .deb and the AppImage on Ubuntu 22.04, x86-64 and
-  ARM64: `ubuntu-22.04-arm`), notes = GitHub's commit list;
-  the script waits and says where the release is or what failed.
+  `./deb.sh` (Linux .deb), `./appimage.sh` (Linux AppImage). **Release:**
+  `./publish.sh [version]`, all of it from the Mac (GitHub's Macs queued
+  for as long as the build): bumps, commits, tags `v<version>`; builds side
+  by side the .app and the Windows setup here (MinGW, `makensis`) and the
+  Linux packages in the Ubuntu 22.04 virtual machine (`linux.sh`, `ssh
+  wc3linux`; it must be running); then pushes and makes the GitHub release,
+  notes = GitHub's commit list. Logs: `target/publish`; a build that fails
+  puts the version back, nothing pushed.
+- **`./linux.sh`** alone: HEAD's Linux packages into `target/`. The commits
+  go to the VM by `git push` (`~/release/<crate>`). ARM64: cross-compiled
+  against an ARM Ubuntu's folder there, `/srv/launcher-arm64`, and packed
+  in it under qemu. `./linux.sh setup` makes a VM ready (once).
 - **Try without the window:** `wc3-launcher join <game> [--start]`
   (`WARRAFT_TOKEN`; game folder from settings or `WC3_GAME`) prints the
   lobby as it changes; `--start` (owner) starts once two are in with the

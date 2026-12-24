@@ -1,8 +1,7 @@
 name: test
 # The tests, and the release build of every system beside them, each a job
 # of its own: they share nothing built. Not on a tag: its commit is main's,
-# tested there. What main's builds leave (wc3-run's action cargo-cache),
-# release.yml starts from: a build of one `name` there and here.
+# tested there. The releases are built on the developer's Mac (publish.sh).
 on:
   push:
     branches: ["**"]
@@ -22,7 +21,7 @@ jobs:
           # GitHub's Intel Macs being several times slower.
           - { runner: macos-15, name: macos, target: x86_64-apple-darwin, run: cargo build --release }
           - { runner: windows-latest, name: windows-msvc, run: cargo build --release }
-          # The installer's Windows build (release.yml's).
+          # The installer's Windows build (installer.sh's).
           - { runner: ubuntu-latest, name: windows, mingw: true, run: cargo build --release --target x86_64-pc-windows-gnu }
           - { runner: ubuntu-22.04, name: linux-x64, run: cargo build --release }
           - { runner: ubuntu-22.04-arm, name: linux-arm64, run: cargo build --release }

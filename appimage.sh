@@ -17,7 +17,7 @@ cd "$(dirname "$0")"
 arch=$(uname -m)
 case $arch in x86_64|aarch64) ;; *) echo "appimage.sh: no AppImage for $arch" >&2; exit 1 ;; esac
 
-cargo build --release
+build
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
 tools=${LINUXDEPLOY_DIR:-$PWD/target/linuxdeploy}

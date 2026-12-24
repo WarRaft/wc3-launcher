@@ -11,7 +11,7 @@ cd "$(dirname "$0")"
 
 command -v dpkg-deb >/dev/null || { echo "deb.sh: no dpkg-deb (Debian or Ubuntu)" >&2; exit 1; }
 
-cargo build --release
+build
 arch=$(dpkg --print-architecture)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 root=$(mktemp -d)/wc3-launcher
