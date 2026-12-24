@@ -8,7 +8,7 @@
 # its system). Made on the oldest system it's for (Ubuntu 22.04: glibc
 # 2.35): glibc isn't carried, the newer ones run it.
 # linuxdeploy and its plugins: $LINUXDEPLOY_DIR, else fetched into
-# target/linuxdeploy (their continuous releases).
+# target/linuxdeploy/<arch> (their continuous releases).
 set -eu
 umask 022
 cd "$(dirname "$0")"
@@ -20,7 +20,7 @@ case $arch in x86_64|aarch64) ;; *) echo "appimage.sh: no AppImage for $arch" >&
 build
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
-tools=${LINUXDEPLOY_DIR:-$PWD/target/linuxdeploy}
+tools=${LINUXDEPLOY_DIR:-$PWD/target/linuxdeploy/$arch}
 mkdir -p "$tools"
 fetch() { # $1 file, $2 url
     [ -s "$tools/$1" ] || curl -fsSL -o "$tools/$1" "$2"

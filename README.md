@@ -326,7 +326,7 @@ the settings kept here (`[graphics]`, `game.bni`).
   X11, xkbcommon.
 - **AppImage** (`appimage.sh`): `target/wc3-launcher-<version>-<arch>.AppImage`
   (x86_64, aarch64: the system's), any distribution with glibc ≥ 2.35, no
-  install. linuxdeploy (fetched into `target/linuxdeploy`, or
+  install. linuxdeploy (fetched into `target/linuxdeploy/<arch>`, or
   `$LINUXDEPLOY_DIR`) with its GTK plugin carries GTK 4 and what it
   links; Vulkan, Wayland or X11 and xkbcommon stay the system's (the game
   loads them itself: a driver must match its system). Tools run without
