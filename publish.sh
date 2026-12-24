@@ -5,7 +5,9 @@
 # (installer.sh) here, Linux in the virtual machine (linux.sh); then the
 # commit and the tag pushed and a GitHub release made with them (its notes:
 # the commits since the last, GitHub's). A build that fails puts the
-# version back as it was: nothing's pushed.
+# version back as it was: nothing's pushed. With LINUX_VM set to nothing
+# (LINUX_VM= ./publish.sh: no machine fit to build in) Linux has no packages
+# in this release.
 set -eu
 cd "$(dirname "$0")"
 die() { echo "publish.sh: $*" >&2; exit 1; }
@@ -44,14 +46,16 @@ undo() {
 mac="target/wc3-launcher-$new-macos.zip" win="target/wc3-launcher-$new-setup.exe"
 (./bundle.sh && ditto -c -k --keepParent "target/release/Warcraft III.app" "$mac") > "$logs/macos.log" 2>&1 & macos=$!
 (./installer.sh && mv target/wc3-launcher-setup.exe "$win") > "$logs/windows.log" 2>&1 & windows=$!
-./linux.sh > "$logs/linux.log" 2>&1 & linux=$!
+linux=
+[ -z "${LINUX_VM-wc3linux}" ] || { ./linux.sh > "$logs/linux.log" 2>&1 & linux=$!; }
 failed=
 wait $macos || failed="$failed macos"
 wait $windows || failed="$failed windows"
-wait $linux || failed="$failed linux"
+[ -z "$linux" ] || wait $linux || failed="$failed linux"
 for f in $failed; do echo "== $f" >&2; tail -20 "$logs/$f.log" >&2; done
 [ -z "$failed" ] || undo "failed:$failed (target/publish)"
-set -- "$mac" "$win" "target/wc3-launcher_${new}_amd64.deb" "target/wc3-launcher-$new-x86_64.AppImage" "target/wc3-launcher_${new}_arm64.deb" "target/wc3-launcher-$new-aarch64.AppImage"
+set -- "$mac" "$win"
+[ -z "$linux" ] || set -- "$@" "target/wc3-launcher_${new}_amd64.deb" "target/wc3-launcher-$new-x86_64.AppImage" "target/wc3-launcher_${new}_arm64.deb" "target/wc3-launcher-$new-aarch64.AppImage"
 for f in "$@"; do [ -s "$f" ] || undo "no $f"; done
 
 git push -q origin main "v$new"

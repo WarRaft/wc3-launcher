@@ -25,7 +25,10 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   by side the .app and the Windows setup here (MinGW, `makensis`) and the
   Linux packages in the Ubuntu 22.04 virtual machine (`linux.sh`, `ssh
   wc3linux`; it must be running); then pushes and makes the GitHub release,
-  notes = GitHub's commit list. Logs: `target/publish`; a build that fails
+  notes = GitHub's commit list. `LINUX_VM= ./publish.sh`: no Linux packages
+  in this release (the VM is 24.04 since 2026-12-24: what's built on it
+  asks for glibc 2.39; Linux waits for a 22.04 to build in, and the older
+  launchers there show the release's page). Logs: `target/publish`; a build that fails
   puts the version back, nothing pushed.
 - **`./linux.sh`** alone: HEAD's Linux packages into `target/`. The commits
   go to the VM by `git push` (`~/release/<crate>`). ARM64: cross-compiled
