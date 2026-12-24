@@ -25,6 +25,9 @@ mkdir -p "$tools"
 fetch() { # $1 file, $2 url
     [ -s "$tools/$1" ] || curl -fsSL -o "$tools/$1" "$2"
     chmod +x "$tools/$1"
+    # Under qemu (linux.sh) the kernel knows an ARM program by its header's
+    # padding too, where an AppImage has its mark: taken out.
+    case ${BUILT:+$1} in *.AppImage) dd if=/dev/zero of="$tools/$1" bs=1 seek=8 count=3 conv=notrunc 2>/dev/null ;; esac
 }
 fetch "linuxdeploy-$arch.AppImage" "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-$arch.AppImage"
 fetch "linuxdeploy-plugin-appimage-$arch.AppImage" "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$arch.AppImage"
