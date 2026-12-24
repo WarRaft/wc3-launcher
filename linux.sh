@@ -39,6 +39,7 @@ cd ~/release
 for c in $crates; do git -C $c checkout -q --detach --force release; done
 export CARGO_TARGET_DIR=$HOME/release/target
 cd wc3-launcher
+mkdir -p target
 rm -f target/*.deb target/*.AppImage
 ./deb.sh
 ./appimage.sh
