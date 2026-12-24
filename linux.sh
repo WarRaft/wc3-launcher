@@ -18,7 +18,11 @@ sudo apt-get install -y -qq git curl pkg-config libgtk-4-dev libasound2-dev libr
 ~/.cargo/bin/rustup target add aarch64-unknown-linux-gnu
 arm=/srv/launcher-arm64
 [ -d $arm/usr ] || sudo debootstrap --arch=arm64 --variant=minbase --components=main,universe --include=ca-certificates,curl,file,python3-minimal jammy $arm http://ports.ubuntu.com/ubuntu-ports
-sudo chroot $arm apt-get install -y -qq --no-install-recommends libgtk-4-dev libasound2-dev librsvg2-common pkg-config binutils patchelf desktop-file-utils
+# With its updates, as a system in use: the AppImage carries its libraries.
+for s in jammy jammy-updates jammy-security; do echo "deb http://ports.ubuntu.com/ubuntu-ports $s main universe"; done | sudo tee $arm/etc/apt/sources.list >/dev/null
+trap 'sudo umount $arm/proc' EXIT
+sudo mount -t proc proc $arm/proc
+sudo chroot $arm sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get upgrade -y -qq && apt-get install -y -qq --no-install-recommends libgtk-4-dev libasound2-dev librsvg2-common gsettings-desktop-schemas pkg-config binutils patchelf desktop-file-utils'
 END
     exit
 fi
