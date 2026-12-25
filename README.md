@@ -23,17 +23,18 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   `./publish.sh [version]`, all of it from the Mac (GitHub's Macs queued
   for as long as the build): bumps, commits, tags `v<version>`; builds side
   by side the .app and the Windows setup here (MinGW, `makensis`) and the
-  Linux packages in the Ubuntu 22.04 virtual machine (`linux.sh`, `ssh
-  wc3linux`; it must be running); then pushes and makes the GitHub release,
-  notes = GitHub's commit list. `LINUX_VM= ./publish.sh`: no Linux packages
-  in this release (the VM is 24.04 since 2026-12-24: what's built on it
-  asks for glibc 2.39; Linux waits for a 22.04 to build in, and the older
-  launchers there show the release's page). Logs: `target/publish`; a build that fails
+  Linux packages in the Ubuntu virtual machine (`linux.sh`, `ssh wc3linux`;
+  it must be running); then pushes and makes the GitHub release, notes =
+  GitHub's commit list. `LINUX_VM= ./publish.sh`: no Linux packages in this
+  release (the older launchers there show the release's page). Logs: `target/publish`; a build that fails
   puts the version back, nothing pushed.
 - **`./linux.sh`** alone: HEAD's Linux packages into `target/`. The commits
-  go to the VM by `git push` (`~/release/<crate>`). ARM64: cross-compiled
-  against an ARM Ubuntu's folder there, `/srv/launcher-arm64`, and packed
-  in it under qemu. `./linux.sh setup` makes a VM ready (once).
+  go to the VM by `git push` (`~/release/<crate>`). Built in folders of
+  Ubuntu 22.04 there (chroot), whatever the VM's own version (24.04 since
+  2026-12-24): glibc 2.35 is all the packages ask for, checked before
+  packing. `/srv/launcher-x64`: x86-64's packages, and ARM64's program
+  cross-compiled against `/srv/launcher-arm64`, in which it's packed under
+  qemu. `./linux.sh setup` makes a VM ready (once).
 - **Try without the window:** `wc3-launcher join <game> [--start]`
   (`WARRAFT_TOKEN`; game folder from settings or `WC3_GAME`) prints the
   lobby as it changes; `--start` (owner) starts once two are in with the
