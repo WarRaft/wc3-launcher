@@ -151,8 +151,8 @@ fn file_version(file: &Path) -> Option<[u16; 4]> {
 /// The game in `folder`, as wc3-run sees it.
 pub fn check(folder: &Path) -> Game {
     let Some(version) = file_in(folder, "Game.dll").and_then(|d| file_version(&d)) else { return Game::NotTheGame };
-    // Game.dll and Storm.dll are all of the game's programs wc3-run runs
-    // (War3.exe, ijl15.dll, mss32.dll: ours).
+    // Game.dll is all of the game's programs wc3-run runs (War3.exe,
+    // Storm.dll, ijl15.dll, mss32.dll: ours).
     if version[..2] == [1, 26] { Game::Ready(version, folder.to_path_buf()) } else { Game::Other(version) }
 }
 
