@@ -31,7 +31,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -1494,6 +1493,12 @@ dependencies = [
  "system-deps",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "gl-transitions"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0090aad690f0989aa8bb90959f36f6d188000d33fd4538cc508c078e6c683a0e"
 
 [[package]]
 name = "gl_generator"
@@ -4771,7 +4776,7 @@ dependencies = [
 
 [[package]]
 name = "wc3-launcher"
-version = "0.0.32"
+version = "0.0.33"
 dependencies = [
  "base64 0.22.1",
  "bni-rs",
@@ -4814,6 +4819,7 @@ dependencies = [
  "cranelift-native",
  "crc32fast",
  "env_logger",
+ "gl-transitions",
  "iced-x86",
  "jass-state",
  "jass-vm",
