@@ -205,7 +205,7 @@ at the side's bottom: Rules):
 Windows by the program's header (build.rs), Linux by the limit raised and
 the launcher started again once (`wc3_run::os::process_ready`); 8 MB
 wasn't enough for a replay's deep frees. On Windows the same call keeps
-Game.dll's address free (wc3-run's `docs/windows-api.md`): the task list may show two
+Game.dll's address free (wc3-run's `docs/game-dll.md`): the task list may show two
 launchers, the first waiting for the second.
 
 **In the game:** wc3-run in the launcher's process (`game.rs`), on the
