@@ -1476,6 +1476,11 @@ fn start_game(ui: &Rc<Ui>, a: crate::game::Asked) {
                     wc3_run::win::host::embed_move(p.0.0, p.0.1);
                 }
             }
+            // How often the screen it's on is renewed (the window can be moved
+            // to another).
+            if let Some(m) = area.native().and_then(|n| n.surface()).and_then(|s| s.display().monitor_at_surface(&s)) {
+                wc3_run::win::host::embed_rate(m.refresh_rate().max(0) as u32);
+            }
             gtk::glib::ControlFlow::Continue
         });
         gtk::glib::idle_add_local_once(move || {
