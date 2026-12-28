@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 
 target=x86_64-pc-windows-gnu
 
-cargo build --release --target $target
+cargo build --release --features native --target $target
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out="$PWD/target/wc3-launcher-setup.exe"
 makensis -V2 -INPUTCHARSET UTF8 \

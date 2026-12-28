@@ -5,6 +5,11 @@ edition = "2024"
 description = "Warcraft III 1.26a's launcher: the game's folder, wc3-run started; each system's own interface"
 license = "CC0-1.0"
 
+[features]
+# The game's functions of ours as Rust ones: a package's (target-dir.sh),
+# minutes to build.
+native = ["wc3-run/native"]
+
 [dependencies]
 bni-rs = { path = "../bni-rs" }
 # The lobby (lobby.rs): the site's API, and its WebSocket carrying a game.
@@ -21,7 +26,7 @@ sha2 = "0.10"
 getrandom = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 # The game in the window (game.rs): wc3-run in the launcher's process.
-wc3-run = { path = "../wc3-run" }
+wc3-run = { path = "../wc3-run", default-features = false }
 env_logger = "0.11"
 # The maps' pictures (the site's previews: WebP, PNG, JPEG).
 image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg"] }

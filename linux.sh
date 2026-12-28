@@ -66,7 +66,7 @@ enter() {
 enter $x
 for d in "$HOME/.cargo" "$HOME/.rustup" $arm; do sudo mkdir -p $x$d; sudo mount --bind "$d" $x$d; done
 t=aarch64-unknown-linux-gnu
-sudo chroot --userspec="$(id -u):$(id -g)" $x env HOME="$HOME" PATH="$HOME/.cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin" CARGO_TARGET_DIR=/release/target-22.04 sh -c "
+sudo chroot --userspec="$(id -u):$(id -g)" $x env HOME="$HOME" PATH="$HOME/.cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin" CARGO_TARGET_DIR=/release/target-22.04 CARGO_BUILD_JOBS=2 sh -c "
 set -eu
 cd /release/wc3-launcher
 ./deb.sh
@@ -76,7 +76,7 @@ PKG_CONFIG_LIBDIR=$arm/usr/lib/aarch64-linux-gnu/pkgconfig:$arm/usr/share/pkgcon
 CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-Clink-arg=--sysroot=$arm \
-    cargo build --release --target $t"
+    cargo build --release --features native --target $t"
 for b in target-22.04/release target-22.04/$t/release; do
     needs=$(grep -ao 'GLIBC_2\.[0-9]*' "$HOME/release/$b/wc3-launcher" | sort -uV | tail -1)
     echo "$b: $needs"

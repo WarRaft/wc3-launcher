@@ -12,5 +12,5 @@ else
 fi
 # The launcher built, unless it is already.
 build() {
-    [ -n "${BUILT:-}" ] || cargo build --release
+    [ -n "${BUILT:-}" ] || cargo build --release --features native
 }

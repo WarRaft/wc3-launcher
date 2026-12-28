@@ -18,6 +18,10 @@ interface: AppKit (macOS), Win32 (Windows), GTK 4 (Linux).
   deps). Linux: GTK ≥ 4.6 (Ubuntu 22.04) and `libgtk-4-dev`. Windows: the
   manifest (common controls, per-monitor DPI) by `embed-resource`. **Never
   run plain `cargo fmt` here.**
+  The packages are built with `--features native`: the game's functions of
+  ours as Rust ones ([wc3-run](../wc3-run/docs/game-dll.md#native-functions)),
+  minutes more, 3 GB of memory for each of eight crates (so two at a time in
+  the virtual machine). Without it the game runs its own code.
 - **Package:** `./bundle.sh` (macOS .app), `./installer.sh` (Windows NSIS),
   `./deb.sh` (Linux .deb), `./appimage.sh` (Linux AppImage). **Release:**
   `./publish.sh [version]`, all of it from the Mac (GitHub's Macs queued
