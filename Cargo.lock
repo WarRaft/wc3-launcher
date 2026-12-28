@@ -4780,7 +4780,7 @@ version = "0.0.0"
 
 [[package]]
 name = "wc3-launcher"
-version = "0.0.36"
+version = "0.0.37"
 dependencies = [
  "base64 0.22.1",
  "bni-rs",
