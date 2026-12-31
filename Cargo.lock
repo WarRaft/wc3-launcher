@@ -4780,7 +4780,7 @@ version = "0.0.0"
 
 [[package]]
 name = "wc3-launcher"
-version = "0.0.40"
+version = "0.0.41"
 dependencies = [
  "base64 0.22.1",
  "bni-rs",
@@ -4910,10 +4910,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.11.0",
+ "slk-rs",
  "storm-rs",
  "swash",
  "symphonia",
  "toml 0.8.23",
+ "w3abdhqtu-rs",
  "w3g-rs",
  "wayland-backend",
  "wayland-client",
