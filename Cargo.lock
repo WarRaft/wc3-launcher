@@ -202,6 +202,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
+name = "as-cpp"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libm",
+]
+
+[[package]]
 name = "as-raw-xcb-connection"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4780,7 +4788,7 @@ version = "0.0.0"
 
 [[package]]
 name = "wc3-launcher"
-version = "0.0.41"
+version = "0.0.42"
 dependencies = [
  "base64 0.22.1",
  "bni-rs",
@@ -4883,6 +4891,7 @@ name = "wc3-run"
 version = "0.0.0"
 dependencies = [
  "arboard",
+ "as-cpp",
  "blp",
  "bni-rs",
  "cc",
@@ -4899,6 +4908,7 @@ dependencies = [
  "jass-state",
  "jass-vm",
  "libc",
+ "libm",
  "log",
  "md-5",
  "memmap2",
