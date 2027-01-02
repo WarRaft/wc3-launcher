@@ -39,7 +39,7 @@ mkdir -p "$logs"
 undo() {
     git tag -d "v$new" >/dev/null
     git reset -q --mixed HEAD~1
-    git checkout -q -- Cargo.toml Cargo.lock
+    git checkout -q -- Cargo.toml
     die "v$new not published, the version is as it was: $*"
 }
 
